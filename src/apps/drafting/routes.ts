@@ -1,7 +1,5 @@
 import type { Elysia } from "elysia";
-import { config } from "../../config";
 import { isObject } from "../../shared/http";
-import { assertOpenRouterModelExists, assertOpenRouterModelSupportsAudio } from "../../shared/openrouter-client";
 import { getOrStartDraftSession } from "./session-store";
 import { generateDraft } from "./service";
 import type {
@@ -210,27 +208,8 @@ async function bodyToGenerateDraftRequest(body: unknown): Promise<GenerateDraftP
   };
 }
 
-function resolveDraftingModel(body: GenerateDraftRequest): string {
-  return typeof body.model === "string" && body.model.trim() ? body.model.trim() : config.openRouterModel;
-}
-
 function getErrorStatus(message: string): number {
-  return message.includes("required") ||
-    message.includes("must") ||
-    message.includes("Body") ||
-    message.includes("does not exist") ||
-    message.includes("does not support audio input")
-    ? 400
-    : 500;
-}
-
-async function validateRequestedModel(request: GenerateDraftRequest, audioTracks: AudioCueAudioTrackInput[]): Promise<void> {
-  const model = resolveDraftingModel(request);
-  if (audioTracks.length) {
-    await assertOpenRouterModelSupportsAudio(model);
-    return;
-  }
-  await assertOpenRouterModelExists(model);
+  return message.includes("required") || message.includes("must") || message.includes("Body") ? 400 : 500;
 }
 
 export function registerDraftingRoutes(app: AnyElysia): AnyElysia {
@@ -240,11 +219,8 @@ export function registerDraftingRoutes(app: AnyElysia): AnyElysia {
     }
     try {
       const { request, audioTracks } = await bodyToGenerateDraftRequest(body);
-      await validateRequestedModel(request, audioTracks);
       return await getOrStartDraftSession(request, () =>
         generateDraft(request, {
-          validateModel: async () => {},
-          validateAudioModel: async () => {},
           audioTracks
         })
       );
@@ -265,7 +241,6 @@ export function registerDraftingRoutes(app: AnyElysia): AnyElysia {
       const parsed = await bodyToGenerateDraftRequest(body);
       request = parsed.request;
       audioTracks = parsed.audioTracks;
-      await validateRequestedModel(request, audioTracks);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       set.status = getErrorStatus(message);
@@ -305,8 +280,6 @@ export function registerDraftingRoutes(app: AnyElysia): AnyElysia {
         try {
           const response = await getOrStartDraftSession(request, () =>
             generateDraft(request, {
-              validateModel: async () => {},
-              validateAudioModel: async () => {},
               audioTracks,
               onRowComplete: async ({ row, completedRows, totalRows, summary }) => {
                 send("row", {

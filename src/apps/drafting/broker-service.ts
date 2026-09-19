@@ -1,7 +1,5 @@
 import { config } from "../../config";
 import {
-  assertOpenRouterModelExists,
-  assertOpenRouterModelSupportsAudio,
   buildCachedOpenRouterTextContent,
   requestOpenRouterChat,
   shouldUseGeminiPromptCaching,
@@ -23,12 +21,7 @@ import type {
 
 type BrokerTranscribeDeps = {
   audioTracks: AudioCueAudioTrackInput[];
-  validateAudioModel?: (model: string) => Promise<void>;
   sliceAudio?: (args: SliceAudioArgs) => Promise<{ trackId: string; speakerKey?: string; trackLabel?: string; format: string; base64: string }>;
-};
-
-type BrokerRedistributeDeps = {
-  validateModel?: (model: string) => Promise<void>;
 };
 
 type BrokerRedistributeTextGroupRequest = Omit<BrokerRedistributeTextRequest, "groups"> & {
@@ -190,7 +183,6 @@ export async function transcribeSegmentWithModel(
     throw new Error("openRouterApiKey is required.");
   }
   const model = resolveModel(request.model);
-  await (deps.validateAudioModel ?? assertOpenRouterModelSupportsAudio)(model);
 
   const row = toTranscriptRow(request);
   const selectedTracks = selectAudioTracksForRow(deps.audioTracks, row);
@@ -229,15 +221,13 @@ export async function transcribeSegmentWithModel(
 }
 
 async function reviewRedistributionGroupWithModel(
-  request: BrokerRedistributeTextGroupRequest,
-  deps: BrokerRedistributeDeps = {}
+  request: BrokerRedistributeTextGroupRequest
 ): Promise<{ review: BrokerRedistributionReview; model: string }> {
   const apiKey = request.openRouterApiKey.trim();
   if (!apiKey) {
     throw new Error("openRouterApiKey is required.");
   }
   const model = resolveModel(request.model);
-  await (deps.validateModel ?? assertOpenRouterModelExists)(model);
 
   const response = await requestOpenRouterChat({
     apiKey,
@@ -260,15 +250,13 @@ async function reviewRedistributionGroupWithModel(
 }
 
 export async function reviewRedistributionsWithModel(
-  request: BrokerRedistributeTextRequest,
-  deps: BrokerRedistributeDeps = {}
+  request: BrokerRedistributeTextRequest
 ): Promise<BrokerRedistributeTextResponse> {
   const apiKey = request.openRouterApiKey.trim();
   if (!apiKey) {
     throw new Error("openRouterApiKey is required.");
   }
   const model = resolveModel(request.model);
-  await (deps.validateModel ?? assertOpenRouterModelExists)(model);
 
   const results = await Promise.all(
     request.groups.map(async (group) => {
@@ -280,9 +268,6 @@ export async function reviewRedistributionsWithModel(
             serviceTier: request.serviceTier,
             reasoningEffort: request.reasoningEffort,
             group
-          },
-          {
-            validateModel: async () => {}
           }
         );
         return {

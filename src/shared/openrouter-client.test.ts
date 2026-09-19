@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { requestOpenRouterChat } from "./openrouter-client";
+import { OpenRouterError, requestOpenRouterChat } from "./openrouter-client";
 
 const originalFetch = globalThis.fetch;
 const originalChatTimeout = process.env.OPENROUTER_CHAT_TIMEOUT_MS;
@@ -71,26 +71,31 @@ describe("requestOpenRouterChat", () => {
     expect(content).toBe("Hello, world.");
   });
 
-  it("surfaces mid-stream SSE error payloads", async () => {
+  it("preserves a permanent mid-stream error instead of returning partial content or retrying", async () => {
+    const urls: string[] = [];
     const sseBody = [
       'data: {"choices":[{"delta":{"content":"partial"}}]}',
-      'data: {"error":{"code":502,"message":"Provider exploded"}}',
+      'data: {"error":{"code":403,"message":"Provider refused these parameters"}}',
       ""
     ].join("\n");
 
-    globalThis.fetch = (() =>
-      Promise.resolve(
-        new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } })
-      )) as unknown as typeof fetch;
+    globalThis.fetch = (async (url: RequestInfo | URL) => {
+      urls.push(String(url));
+      return new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }) as typeof fetch;
 
-    await expect(
-      requestOpenRouterChat({
-        apiKey: "test-key",
-        model: "openai/test-model",
-        messages: [{ role: "user", content: "hello" }],
-        title: "test"
-      })
-    ).rejects.toThrow(/Provider exploded/);
+    const error = await requestOpenRouterChat({
+      apiKey: "test-key",
+      model: "openai/test-model",
+      messages: [{ role: "user", content: "hello" }],
+      reasoningEffort: "low",
+      title: "test"
+    }).catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(OpenRouterError);
+    expect(error).toMatchObject({ status: 403, retryable: false });
+    expect((error as Error).message).toContain("Provider refused these parameters");
+    expect(urls).toEqual(["https://openrouter.ai/api/v1/chat/completions"]);
   });
 
   it("retries empty 200 bodies before failing", async () => {
@@ -169,29 +174,101 @@ describe("requestOpenRouterChat", () => {
     expect("service_tier" in postedBody).toBe(false);
   });
 
-  it("aborts chat requests that exceed the configured timeout", async () => {
+  it("terminates a request stalled before response headers without retrying", async () => {
     process.env.OPENROUTER_CHAT_TIMEOUT_MS = "5";
+    let calls = 0;
+    let signal: AbortSignal | undefined;
+    globalThis.fetch = ((_: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1;
+      signal = init?.signal ?? undefined;
+      return Promise.withResolvers<Response>().promise;
+    }) as typeof fetch;
 
-    globalThis.fetch = ((_: string | URL | globalThis.Request, init?: RequestInit) => {
-      if (!init?.signal) {
-        return Promise.reject(new Error("missing abort signal"));
+    const error = await requestOpenRouterChat({
+      apiKey: "test-key",
+      model: "openai/test-model",
+      messages: [{ role: "user", content: "hello" }],
+      title: "test"
+    }).catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(OpenRouterError);
+    expect(error).toMatchObject({ status: 0, retryable: false });
+    expect((error as Error).message).toContain("timed out");
+    expect(signal?.aborted).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it("terminates a response body that stalls after headers without retrying", async () => {
+    process.env.OPENROUTER_CHAT_TIMEOUT_MS = "5";
+    let calls = 0;
+    let signal: AbortSignal | undefined;
+    let bodyController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        bodyController = controller;
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n'));
       }
+    });
+    globalThis.fetch = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1;
+      signal = init?.signal ?? undefined;
+      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+    }) as typeof fetch;
 
-      return new Promise<Response>((_resolve, reject) => {
-        init.signal!.addEventListener("abort", () => {
-          reject(new DOMException("Aborted", "AbortError"));
-        });
-      });
+    const error = await requestOpenRouterChat({
+      apiKey: "test-key",
+      model: "openai/test-model",
+      messages: [{ role: "user", content: "hello" }],
+      title: "test"
+    }).catch((error: unknown) => error);
+    bodyController?.close();
+
+    expect(error).toBeInstanceOf(OpenRouterError);
+    expect(error).toMatchObject({ status: 0, retryable: false });
+    expect((error as Error).message).toContain("timed out");
+    expect(signal?.aborted).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it("reads the complete body when chunks arrive after the response headers", async () => {
+    process.env.OPENROUTER_CHAT_TIMEOUT_MS = "1000";
+    const body = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = body.writable.getWriter();
+    globalThis.fetch = (async () =>
+      new Response(body.readable, { headers: { "Content-Type": "text/event-stream" } })) as unknown as typeof fetch;
+
+    const request = requestOpenRouterChat({
+      apiKey: "test-key",
+      model: "openai/test-model",
+      messages: [{ role: "user", content: "hello" }],
+      title: "test"
+    });
+    const encoder = new TextEncoder();
+    await writer.write(encoder.encode('data: {"choices":[{"delta":{"content":"Hello, "}}]}\n'));
+    await writer.write(encoder.encode('data: {"choices":[{"delta":{"content":"world."}}]}\n'));
+    await writer.close();
+
+    expect(await request).toBe("Hello, world.");
+  });
+
+  it("applies the same terminal deadline during retry backoff", async () => {
+    process.env.OPENROUTER_CHAT_TIMEOUT_MS = "5";
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response("temporarily unavailable", { status: 503 });
     }) as unknown as typeof fetch;
 
-    await expect(
-      requestOpenRouterChat({
-        apiKey: "test-key",
-        model: "openai/test-model",
-        messages: [{ role: "user", content: "hello" }],
-        title: "test"
-      })
-    ).rejects.toThrow("OpenRouter request timed out after 5ms");
+    const error = await requestOpenRouterChat({
+      apiKey: "test-key",
+      model: "openai/test-model",
+      messages: [{ role: "user", content: "hello" }],
+      title: "test"
+    }).catch((error: unknown) => error);
+
+    expect(error).toMatchObject({ status: 0, retryable: false });
+    expect((error as Error).message).toContain("timed out");
+    expect(calls).toBe(1);
   });
 
   it("treats an empty assistant message as an upstream model error", async () => {
@@ -224,247 +301,85 @@ describe("requestOpenRouterChat", () => {
     ).rejects.toThrow("OpenRouter returned empty assistant content");
   });
 
-  it("surfaces top-level OpenRouter error payloads even when HTTP status is ok", async () => {
-    globalThis.fetch = ((_: string | URL | globalThis.Request, init?: RequestInit) => {
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            error: {
-              message: "The operation was aborted",
-              code: 504
-            }
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      );
+  it("preserves a permanent error code supplied inside a successful HTTP response", async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ error: { message: "Insufficient credits", code: "402" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
     }) as unknown as typeof fetch;
 
-    await expect(
-      requestOpenRouterChat({
-        apiKey: "test-key",
-        model: "google/gemini-3.5-flash",
-        messages: [{ role: "user", content: "hello" }],
-        title: "test"
-      })
-    ).rejects.toThrow("OpenRouter error 504: The operation was aborted");
+    const error = await requestOpenRouterChat({
+      apiKey: "test-key",
+      model: "google/gemini-3.5-flash",
+      messages: [{ role: "user", content: "hello" }],
+      title: "test"
+    }).catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(OpenRouterError);
+    expect(error).toMatchObject({ status: 402, retryable: false });
+    expect((error as Error).message).toContain("Insufficient credits");
+    expect(calls).toBe(1);
   });
 
-  it("retries without reasoning when routing rejects reasoning parameters", async () => {
-    let callCount = 0;
+  it("surfaces routing rejection on the first attempt without dropping caller-selected parameters", async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify({
+        error: { message: "No endpoints found that can handle the requested parameters", code: 404 }
+      }), { status: 404 });
+    }) as typeof fetch;
 
-    globalThis.fetch = ((_: string | URL | globalThis.Request, init?: RequestInit) => {
-      callCount += 1;
-      const payload = JSON.parse(String(init?.body || "{}")) as {
-        model?: string;
-        reasoning?: { effort: string };
-      };
+    const error = await requestOpenRouterChat({
+      apiKey: "test-key",
+      model: "openai/gpt-5.4-nano",
+      messages: [{ role: "user", content: "hello" }],
+      reasoningEffort: "low",
+      providerSort: "throughput",
+      serviceTier: "flex",
+      title: "test"
+    }).catch((error: unknown) => error);
 
-      if (callCount === 1) {
-        expect(payload.reasoning).toBeTruthy();
-
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              error: {
-                message:
-                  "No endpoints found that can handle the requested parameters. To learn more about provider routing, visit: https://openrouter.ai/docs/guides/routing/provider-selection",
-                code: 404
-              }
-            }),
-            { status: 404, headers: { "Content-Type": "application/json" } }
-          )
-        );
+    expect(error).toBeInstanceOf(OpenRouterError);
+    expect(error).toMatchObject({ status: 404, retryable: false });
+    expect((error as Error).message).toContain("No endpoints found");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      url: "https://openrouter.ai/api/v1/chat/completions",
+      body: {
+        model: "openai/gpt-5.4-nano",
+        reasoning: { effort: "low", exclude: true },
+        provider: { sort: "throughput", allow_fallbacks: true, require_parameters: true },
+        service_tier: "flex"
       }
+    });
+  });
 
-      expect(payload.reasoning).toBeUndefined();
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: "fallback-content"
-                }
-              }
-            ]
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      );
-    }) as unknown as typeof fetch;
+  it("retries a transient provider error with the exact same request", async () => {
+    const requests: string[] = [];
+    globalThis.fetch = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(String(init?.body));
+      return requests.length === 1
+        ? new Response('data: {"error":{"code":502,"message":"Provider temporarily unavailable"}}\n', {
+            headers: { "Content-Type": "text/event-stream" }
+          })
+        : new Response(JSON.stringify({ choices: [{ message: { content: "recovered" } }] }));
+    }) as typeof fetch;
 
     const content = await requestOpenRouterChat({
       apiKey: "test-key",
       model: "openai/test-model",
       messages: [{ role: "user", content: "hello" }],
-      temperature: 0.2,
       reasoningEffort: "low",
+      serviceTier: "flex",
       title: "test"
     });
 
-    expect(content).toBe("fallback-content");
-    expect(callCount).toBe(2);
-  });
-
-  it("throws when non-routing 404 happens", async () => {
-    globalThis.fetch = ((_: string | URL | globalThis.Request, init?: RequestInit) => {
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({ error: { message: "model does not exist", code: 404 } }),
-          { status: 404, headers: { "Content-Type": "application/json" } }
-        )
-      );
-    }) as unknown as typeof fetch;
-
-    await expect(
-      requestOpenRouterChat({
-        apiKey: "test-key",
-        model: "openai/test-model",
-        messages: [{ role: "user", content: "hello" }],
-        temperature: 0.2,
-        reasoningEffort: "low",
-        title: "test"
-      })
-    ).rejects.toThrow("OpenRouter HTTP 404");
-  });
-
-  it("treats openai/gpt-5.4-nano like other routing-sensitive models", async () => {
-    let callCount = 0;
-    const model = "openai/gpt-5.4-nano";
-
-    globalThis.fetch = ((_: string | URL | globalThis.Request, init?: RequestInit) => {
-      callCount += 1;
-      const payload = JSON.parse(String(init?.body || "{}")) as {
-        model?: string;
-        reasoning?: { effort: string };
-      };
-
-      if (callCount === 1) {
-        expect(payload.model).toBe(model);
-        expect(payload.reasoning).toBeTruthy();
-
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              error: {
-                message:
-                  "No endpoints found that can handle the requested parameters. To learn more about provider routing, visit: https://openrouter.ai/docs/guides/routing/provider-selection",
-                code: 404
-              }
-            }),
-            { status: 404, headers: { "Content-Type": "application/json" } }
-          )
-        );
-      }
-
-      expect(payload.model).toBe(model);
-      expect(payload.reasoning).toBeUndefined();
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: "fallback-content"
-                }
-              }
-            ]
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      );
-    }) as unknown as typeof fetch;
-
-    const content = await requestOpenRouterChat({
-      apiKey: "test-key",
-      model,
-      messages: [{ role: "user", content: "hello" }],
-      temperature: 0.2,
-      reasoningEffort: "low",
-      title: "test"
-    });
-
-    expect(content).toBe("fallback-content");
-    expect(callCount).toBe(2);
-  });
-
-  it("falls back to dropping provider routing when 404 provider-routing persists", async () => {
-    let callCount = 0;
-    const model = "openai/gpt-5.4-nano";
-
-    globalThis.fetch = ((_: string | URL | globalThis.Request, init?: RequestInit) => {
-      callCount += 1;
-      const payload = JSON.parse(String(init?.body || "{}")) as {
-        model?: string;
-        provider?: { sort?: string };
-        reasoning?: { effort: string };
-      };
-
-      if (callCount === 1) {
-        expect(payload.model).toBe(model);
-        expect(payload.provider).toBeDefined();
-        expect(payload.reasoning).toBeTruthy();
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              error: {
-                message:
-                  "No endpoints found that can handle the requested parameters. To learn more about provider routing, visit: https://openrouter.ai/docs/guides/routing/provider-selection",
-                code: 404
-              }
-            }),
-            { status: 404, headers: { "Content-Type": "application/json" } }
-          )
-        );
-      }
-
-      if (callCount === 2) {
-        expect(payload.model).toBe(model);
-        expect(payload.provider).toBeDefined();
-        expect(payload.reasoning).toBeUndefined();
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              error: {
-                message:
-                  "No endpoints found that can handle the requested parameters. To learn more about provider routing, visit: https://openrouter.ai/docs/guides/routing/provider-selection",
-                code: 404
-              }
-            }),
-            { status: 404, headers: { "Content-Type": "application/json" } }
-          )
-        );
-      }
-
-      expect(payload.model).toBe(model);
-      expect(payload.provider).toBeUndefined();
-      expect(payload.reasoning).toBeTruthy();
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: "providerless-content"
-                }
-              }
-            ]
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      );
-    }) as unknown as typeof fetch;
-
-    const content = await requestOpenRouterChat({
-      apiKey: "test-key",
-      model,
-      messages: [{ role: "user", content: "hello" }],
-      temperature: 0.2,
-      reasoningEffort: "low",
-      title: "test"
-    });
-
-    expect(content).toBe("providerless-content");
-    expect(callCount).toBe(3);
+    expect(content).toBe("recovered");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toBe(requests[0]);
   });
 });

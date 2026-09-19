@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { assertOpenRouterModelSupportsAudio, requestOpenRouterChat } from "./openrouter-client";
+import { requestOpenRouterChat } from "./openrouter-client";
 
 const originalFetch = globalThis.fetch;
 
@@ -8,45 +8,11 @@ afterEach(() => {
 });
 
 describe("OpenRouter audio support", () => {
-  test("accepts models whose OpenRouter catalog input modalities include audio", async () => {
-    globalThis.fetch = (async () =>
-      new Response(
-        JSON.stringify({
-          data: [
-            {
-              id: "google/gemini-3-flash-preview",
-              architecture: { input_modalities: ["text", "audio"] }
-            }
-          ]
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      )) as unknown as typeof fetch;
-
-    await expect(assertOpenRouterModelSupportsAudio("google/gemini-3-flash-preview")).resolves.toBeUndefined();
-  });
-
-  test("rejects models that exist but do not advertise audio input", async () => {
-    globalThis.fetch = (async () =>
-      new Response(
-        JSON.stringify({
-          data: [
-            {
-              id: "text/model",
-              architecture: { input_modalities: ["text"] }
-            }
-          ]
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      )) as unknown as typeof fetch;
-
-    await expect(assertOpenRouterModelSupportsAudio("text/model")).rejects.toThrow(
-      "OpenRouter model does not support audio input: text/model"
-    );
-  });
-
-  test("sends raw audio parts with snake-case input_audio content", async () => {
+  test("sends audio directly to the selected model without a catalog preflight", async () => {
     let postedBody: any = null;
-    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      urls.push(String(url));
       postedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
       return new Response(JSON.stringify({ choices: [{ message: { content: "{\"rewrittenText\":\"[смех] Привет\"}" } }] }), {
         status: 200,
@@ -54,7 +20,7 @@ describe("OpenRouter audio support", () => {
       });
     }) as unknown as typeof fetch;
 
-    await requestOpenRouterChat({
+    const content = await requestOpenRouterChat({
       apiKey: "sk-or-test",
       model: "google/gemini-3-flash-preview",
       messages: [
@@ -69,6 +35,9 @@ describe("OpenRouter audio support", () => {
       title: "Babel Audio Cues"
     });
 
+    expect(content).toBe("{\"rewrittenText\":\"[смех] Привет\"}");
+    expect(urls).toEqual(["https://openrouter.ai/api/v1/chat/completions"]);
+    expect(postedBody.model).toBe("google/gemini-3-flash-preview");
     const messages = postedBody?.messages as Array<{ content: Array<Record<string, unknown>> }>;
     const audioPart = messages[0].content[1] as Record<string, unknown>;
     expect(audioPart.type).toBe("input_audio");

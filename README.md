@@ -22,6 +22,8 @@ PowerShell: use `Copy-Item .env.runtime.example .env.runtime` instead of `cp`. T
 - Admin: `/templates-lab`, enabled only when both `TEMPLATES_LAB_USERNAME` and `TEMPLATES_LAB_PASSWORD` are set; uses HTTP Basic Auth.
 - Model requests require a user OpenRouter key. A server `OPENROUTER_API_KEY` is not a fallback. Install Review Helper and save the key in its settings to run Lab model requests.
 - `HOST`, `PORT`, `CORS_ALLOWED_ORIGINS`, and `OPENROUTER_MODEL` are configurable in `.env.runtime`. See `.env.runtime.example` and `.env.production.example` for deployment values. Set `OPENROUTER_TEST_MODE=true` only for deterministic local feedback without OpenRouter calls.
+- Drafting sends the selected model directly to OpenRouter without a model-catalog preflight. Permanent provider rejections fail without retrying or dropping requested parameters. Transient retries retain those parameters.
+- `OPENROUTER_CHAT_TIMEOUT_MS` (default `180000`) bounds each complete OpenRouter chat operation, including retries and response-body consumption. Expiry aborts the operation; drafting does not retry it at the row layer.
 
 `build:lab` writes `dist/lab-ui.js`, `dist/lab-ui.css`, and `dist/recreation/`. Include all three outputs in deployments. `build:lab:ui` rebuilds only the shared UI assets.
 

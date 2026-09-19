@@ -33,11 +33,12 @@ const audioTracks: AudioCueAudioTrackInput[] = [
 
 describe("transcribeSegmentWithModel", () => {
   test("sends the matching speaker audio clip to OpenRouter and returns Russian text", async () => {
-    const seenAudioModels: string[] = [];
     const seenSlices: string[] = [];
+    const requests: string[] = [];
     let postedBody: any = null;
 
-    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(String(url));
       postedBody = JSON.parse(String(init?.body));
       return new Response(JSON.stringify({ choices: [{ message: { content: "{\"text\":\"Привет всем.\"}" } }] }), {
         status: 200,
@@ -60,9 +61,6 @@ describe("transcribeSegmentWithModel", () => {
 
     const response = await transcribeSegmentWithModel(request, {
       audioTracks,
-      validateAudioModel: async (model) => {
-        seenAudioModels.push(model);
-      },
       sliceAudio: async ({ track, row }) => {
         seenSlices.push(`${row.rowId}:${track.trackId}`);
         return {
@@ -75,8 +73,8 @@ describe("transcribeSegmentWithModel", () => {
       }
     });
 
-    expect(seenAudioModels).toEqual(["google/gemini-3-flash-preview"]);
     expect(seenSlices).toEqual(["r1:lane-1"]);
+    expect(requests).toEqual(["https://openrouter.ai/api/v1/chat/completions"]);
     expect(response).toEqual({
       text: "Привет всем.",
       model: "google/gemini-3-flash-preview"
@@ -127,9 +125,7 @@ describe("reviewRedistributionsWithModel", () => {
       ]
     };
 
-    const responsePromise = reviewRedistributionsWithModel(request, {
-      validateModel: async () => {}
-    });
+    const responsePromise = reviewRedistributionsWithModel(request);
 
     while (pendingResponses.length < 2) {
       await new Promise((resolve) => setTimeout(resolve, 0));

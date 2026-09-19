@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { OpenRouterError } from "../../shared/openrouter-client";
 import { generateDraft } from "./service";
 import type { AudioCueAudioTrackInput, GenerateDraftRequest, RowRewriteContext } from "./types";
 
@@ -387,7 +388,6 @@ describe("generateDraft", () => {
         },
         {
           audioTracks,
-          validateAudioModel: async () => {},
           sliceAudioBatch: async ({ tasks }) => ({
             clipsByRowId: new Map(
               tasks.map((task) => [
@@ -493,8 +493,7 @@ describe("generateDraft", () => {
         model: "google/gemini-3-flash-preview"
       },
       {
-        testMode: false,
-        validateModel: async () => {}
+        testMode: false
       }
     );
 
@@ -507,51 +506,36 @@ describe("generateDraft", () => {
     });
   });
 
-  test("validates the selected OpenRouter model before rewriting rows", async () => {
-    const seenModels: string[] = [];
+  test("propagates a permanent provider rejection without retrying or reporting punctuation cleanup", async () => {
+    const requests: string[] = [];
+    const completedRows: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      requests.push(String(url));
+      return new Response(JSON.stringify({ error: { code: 403, message: "Provider access denied" } }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" }
+      });
+    }) as unknown as typeof fetch;
 
-    await expect(
-      generateDraft(
-        {
-          ...baseRequest,
-          model: "missing/model"
-        },
-        {
-          testMode: false,
-          apiKey: "sk-or-test",
-          validateModel: async (model) => {
-            seenModels.push(model);
-            throw new Error(`OpenRouter model does not exist: ${model}`);
-          }
+    const result = generateDraft(
+      {
+        ...baseRequest,
+        rows: [{ ...baseRequest.rows[0]!, text: "Да," }],
+        model: "unlisted/model"
+      },
+      {
+        testMode: false,
+        maxAttemptsPerRow: 3,
+        onRowComplete: ({ row }) => {
+          completedRows.push(row.rowId);
         }
-      )
-    ).rejects.toThrow("OpenRouter model does not exist: missing/model");
+      }
+    );
 
-    expect(seenModels).toEqual(["missing/model"]);
-  });
-
-  test("validates the configured backend model when the request leaves model blank", async () => {
-    const seenModels: string[] = [];
-
-    await expect(
-      generateDraft(
-        {
-          ...baseRequest,
-          model: "   "
-        },
-        {
-          testMode: false,
-          apiKey: "sk-or-test",
-          model: "openai/default-model",
-          validateModel: async (model) => {
-            seenModels.push(model);
-            throw new Error(`checked ${model}`);
-          }
-        }
-      )
-    ).rejects.toThrow("checked openai/default-model");
-
-    expect(seenModels).toEqual(["openai/default-model"]);
+    await expect(result).rejects.toBeInstanceOf(OpenRouterError);
+    await expect(result).rejects.toMatchObject({ status: 403, retryable: false });
+    expect(requests).toEqual(["https://openrouter.ai/api/v1/chat/completions"]);
+    expect(completedRows).toEqual([]);
   });
 
   test("uses flex service tier for normal model requests by default", async () => {
@@ -571,8 +555,7 @@ describe("generateDraft", () => {
         model: "google/gemini-3-flash-preview"
       },
       {
-        testMode: false,
-        validateModel: async () => {}
+        testMode: false
       }
     );
 
@@ -597,8 +580,7 @@ describe("generateDraft", () => {
         serviceTier: "default"
       },
       {
-        testMode: false,
-        validateModel: async () => {}
+        testMode: false
       }
     );
 
@@ -623,8 +605,7 @@ describe("generateDraft", () => {
         reasoningEffort: "high"
       },
       {
-        testMode: false,
-        validateModel: async () => {}
+        testMode: false
       }
     );
 
@@ -652,8 +633,7 @@ describe("generateDraft", () => {
         reasoningEffort: "default"
       },
       {
-        testMode: false,
-        validateModel: async () => {}
+        testMode: false
       }
     );
 
@@ -681,7 +661,6 @@ describe("generateDraft", () => {
     ];
     const seenContexts: RowRewriteContext[] = [];
     const seenSlices: string[] = [];
-    const seenAudioModels: string[] = [];
 
     await generateDraft(
       {
@@ -694,9 +673,6 @@ describe("generateDraft", () => {
       },
       {
         audioTracks,
-        validateAudioModel: async (model) => {
-          seenAudioModels.push(model);
-        },
         sliceAudio: async ({ track, row }) => {
           seenSlices.push(`${row.rowId}:${track.trackId}`);
           return {
@@ -714,7 +690,6 @@ describe("generateDraft", () => {
       }
     );
 
-    expect(seenAudioModels).toEqual(["google/gemini-3-flash-preview"]);
     expect(seenSlices).toEqual(["r1:lane-1", "r2:lane-2"]);
     expect(seenContexts.map((context) => context.audioClips?.map((clip) => clip.trackId))).toEqual([
       ["lane-1"],
@@ -758,7 +733,6 @@ describe("generateDraft", () => {
       },
       {
         audioTracks,
-        validateAudioModel: async () => {},
         sliceAudioBatch: async ({ tasks }) => {
           batchCalls.push(tasks.map((task) => `${task.row.rowId}:${task.track.trackId}`));
           return {
@@ -823,7 +797,6 @@ describe("generateDraft", () => {
       },
       {
         audioTracks,
-        validateAudioModel: async () => {},
         sliceAudioBatch: async ({ tasks }) => {
           batchCalls.push(tasks.map((task) => `${task.row.rowId}:${task.track.trackId}:${task.track.fileName}`));
           return {
@@ -885,7 +858,6 @@ describe("generateDraft", () => {
       },
       {
         audioTracks,
-        validateAudioModel: async () => {},
         sliceAudioBatch: async ({ tasks }) => {
           batchCalls.push(tasks.map((task) => `${task.row.rowId}:${task.track.trackId}:${task.track.fileName}`));
           return {

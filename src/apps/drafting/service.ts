@@ -1,5 +1,5 @@
 import { config } from "../../config";
-import { assertOpenRouterModelExists, assertOpenRouterModelSupportsAudio } from "../../shared/openrouter-client";
+import { OpenRouterError } from "../../shared/openrouter-client";
 import {
   loadAudioCueTagSystem,
   selectAudioTracksForRow,
@@ -31,10 +31,8 @@ type GenerateDraftDeps = {
   audioTracks?: AudioCueAudioTrackInput[];
   sliceAudio?: (args: SliceAudioArgs) => Promise<AudioCueClipInput>;
   sliceAudioBatch?: (args: SliceAudioBatchArgs) => Promise<SliceAudioBatchResult>;
-  validateAudioModel?: (model: string) => Promise<void>;
   loadTagSystem?: () => Promise<string>;
   model?: string;
-  validateModel?: (model: string) => Promise<void>;
   testMode?: boolean;
   apiKey?: string;
   maxAttemptsPerRow?: number;
@@ -92,7 +90,7 @@ async function rewriteRowWithRetry(
       return await rewriteRow(context);
     } catch (error) {
       lastError = error;
-      if (attempt >= maxAttempts) {
+      if ((error instanceof OpenRouterError && !error.retryable) || attempt >= maxAttempts) {
         throw error;
       }
     }
@@ -466,14 +464,6 @@ export async function generateDraft(
   const audioTracks = deps.audioTracks ?? [];
   const shouldUseAudio = audioTracks.length > 0;
 
-  if (!testMode) {
-    if (shouldUseAudio) {
-      await (deps.validateAudioModel ?? assertOpenRouterModelSupportsAudio)(model);
-    } else if (!deps.rewriteRow) {
-      await (deps.validateModel ?? assertOpenRouterModelExists)(model);
-    }
-  }
-
   const tagSystem = shouldUseAudio ? await (deps.loadTagSystem ?? loadAudioCueTagSystem)() : undefined;
   const sliceAudio = deps.sliceAudio ?? sliceAudioTrackForRow;
   const useBatchedAudioSlicing = shouldUseAudio && !deps.sliceAudio;
@@ -555,6 +545,9 @@ export async function generateDraft(
     try {
       candidate = await rewriteRowWithRetry(rewriteRow, context, maxAttemptsPerRow);
     } catch (error) {
+      if (error instanceof OpenRouterError && !error.retryable) {
+        throw error;
+      }
       const fallback = stabilizeTemporalPunctuation(originalRow.text, originalRow, neighbors);
       rowResult = {
         rowId: originalRow.rowId,

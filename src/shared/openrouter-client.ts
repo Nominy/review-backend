@@ -30,6 +30,17 @@ export type OpenRouterReasoningEffort = "none" | "minimal" | "low" | "medium" | 
 export type OpenRouterProviderSort = "price" | "throughput" | "latency";
 export type OpenRouterServiceTier = "default" | "flex" | "priority";
 
+export class OpenRouterError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "OpenRouterError";
+  }
+
+  get retryable(): boolean {
+    return this.status === 408 || this.status === 429 || (this.status >= 500 && this.status < 600);
+  }
+}
+
 export function buildCachedOpenRouterTextContent(text: string): OpenRouterTextContentPart {
   return {
     type: "text",
@@ -44,13 +55,7 @@ export function shouldUseGeminiPromptCaching(model: string): boolean {
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_CREDITS_URL = "https://openrouter.ai/api/v1/credits";
-const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 const DEFAULT_OPENROUTER_CHAT_TIMEOUT_MS = 180_000;
-
-let cachedModelIds: Set<string> | null = null;
-let cachedModelCapabilities: Map<string, Set<string>> | null = null;
-let cachedModelCatalogAt = 0;
-const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export type CreditsSnapshot = {
   total: number | null;
@@ -59,16 +64,6 @@ export type CreditsSnapshot = {
   line: string;
   error?: string;
 };
-
-function errorLooksProviderRoutingFailure(message: string): boolean {
-  const normalized = message.toLowerCase();
-  return (
-    normalized.includes("no endpoints found that can handle the requested parameters")
-    || normalized.includes("provider routing")
-    || normalized.includes("unsupported parameter")
-    || normalized.includes("requires")
-  );
-}
 
 function parsePositiveIntegerEnv(name: string, defaultValue: number): number {
   const raw = (process.env[name] || "").trim();
@@ -80,30 +75,26 @@ function parsePositiveIntegerEnv(name: string, defaultValue: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : defaultValue;
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 function isTransientTransportError(error: unknown): boolean {
+  if (error instanceof OpenRouterError) return error.retryable;
   if (!(error instanceof Error)) return false;
   return (
     error.message.includes("returned non-JSON payload") ||
-    error.message.includes("returned empty assistant content") ||
-    error.message.includes("request timed out") ||
-    /OpenRouter HTTP (429|5\d\d):/.test(error.message)
+    error.message.includes("returned empty assistant content")
   );
 }
 
 export function parseSseChatResponse(
-  text: string
-): { content: string; finishReason: string; error: string | null; chunkCount: number } | null {
+  text: string,
+  status = 200
+): { content: string; finishReason: string; error: OpenRouterError | null; chunkCount: number } | null {
   if (!/^\s*(?::|data:)/.test(text)) {
     return null;
   }
 
   let content = "";
   let finishReason = "";
-  let error: string | null = null;
+  let error: OpenRouterError | null = null;
   let chunkCount = 0;
 
   for (const line of text.split(/\r?\n/)) {
@@ -114,7 +105,7 @@ export function parseSseChatResponse(
     if (!chunk) continue;
     chunkCount += 1;
 
-    const upstreamError = formatOpenRouterErrorPayload(chunk);
+    const upstreamError = parseOpenRouterErrorPayload(chunk, status);
     if (upstreamError && !error) {
       error = upstreamError;
     }
@@ -141,93 +132,69 @@ export function parseSseChatResponse(
   return { content, finishReason, error, chunkCount };
 }
 
-function sleep(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const timeout = setTimeout(() => {
+    signal.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  const onAbort = () => {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", onAbort);
+    reject(signal.reason);
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
   return promise;
 }
 
 const TRANSIENT_TRANSPORT_ATTEMPTS = 3;
 
-function formatOpenRouterErrorPayload(json: Record<string, unknown>): string | null {
+function parseOpenRouterErrorPayload(json: Record<string, unknown>, httpStatus: number): OpenRouterError | null {
   if (!isObject(json.error)) {
     return null;
   }
 
   const message = typeof json.error.message === "string" ? json.error.message.trim() : "";
-  const code = json.error.code;
+  const code = json.error.code ?? json.error.status;
   const codeText = typeof code === "string" || typeof code === "number" ? String(code).trim() : "";
-
-  if (!message && !codeText) {
-    return "OpenRouter returned an error payload.";
-  }
-
-  return `OpenRouter error${codeText ? ` ${codeText}` : ""}${message ? `: ${message}` : ""}`;
+  const numericCode = codeText ? Number(codeText) : NaN;
+  const status = Number.isInteger(numericCode) && numericCode >= 400 && numericCode < 600
+    ? numericCode
+    : httpStatus;
+  const description = !message && !codeText
+    ? "OpenRouter returned an error payload."
+    : `OpenRouter error${codeText ? ` ${codeText}` : ""}${message ? `: ${message}` : ""}`;
+  return new OpenRouterError(status, description);
 }
 
-async function fetchOpenRouterChat(init: RequestInit): Promise<Response> {
-  const timeoutMs = parsePositiveIntegerEnv("OPENROUTER_CHAT_TIMEOUT_MS", DEFAULT_OPENROUTER_CHAT_TIMEOUT_MS);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    return await fetch(OPENROUTER_URL, {
-      ...init,
-      signal: controller.signal
-    });
-  } catch (error) {
-    if (controller.signal.aborted || isAbortError(error)) {
-      throw new Error(`OpenRouter request timed out after ${timeoutMs}ms`);
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-async function requestOpenRouterChatCore(args: {
-  apiKey: string;
-  model: string;
-  messages: OpenRouterMessage[];
-  temperature?: number;
-  reasoningEffort?: OpenRouterReasoningEffort;
-  providerSort?: OpenRouterProviderSort;
-  serviceTier?: OpenRouterServiceTier;
-  provider?: {
-    sort?: OpenRouterProviderSort;
-    allow_fallbacks?: boolean;
-    require_parameters?: boolean;
-  } | null;
-  title: string;
-}): Promise<string> {
-  const provider = args.provider === null
-    ? null
-    : (args.provider ?? {
-    sort: args.providerSort ?? "latency",
-    allow_fallbacks: true,
-    require_parameters: true
-    });
-
+async function requestOpenRouterChatCore(
+  args: Parameters<typeof requestOpenRouterChat>[0],
+  signal: AbortSignal
+): Promise<string> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= TRANSIENT_TRANSPORT_ATTEMPTS; attempt += 1) {
+    signal.throwIfAborted();
     try {
-      return await performOpenRouterChatAttempt(args, provider);
+      return await performOpenRouterChatAttempt(args, signal);
     } catch (error) {
+      signal.throwIfAborted();
       lastError = error;
       if (attempt >= TRANSIENT_TRANSPORT_ATTEMPTS || !isTransientTransportError(error)) {
         throw error;
       }
-      await sleep(500 * attempt);
+      await sleep(500 * attempt, signal);
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 async function performOpenRouterChatAttempt(
-  args: Parameters<typeof requestOpenRouterChatCore>[0],
-  provider: { sort?: OpenRouterProviderSort; allow_fallbacks?: boolean; require_parameters?: boolean } | null
+  args: Parameters<typeof requestOpenRouterChat>[0],
+  signal: AbortSignal
 ): Promise<string> {
-  const response = await fetchOpenRouterChat({
+  const response = await fetch(OPENROUTER_URL, {
+    signal,
     method: "POST",
     headers: {
       Authorization: `Bearer ${args.apiKey}`,
@@ -243,17 +210,23 @@ async function performOpenRouterChatAttempt(
           exclude: true
         } } : {}),
       ...(args.serviceTier && args.serviceTier !== "default" ? { service_tier: args.serviceTier } : {}),
-      ...(provider ? { provider } : {}),
+      provider: {
+        sort: args.providerSort ?? "latency",
+        allow_fallbacks: true,
+        require_parameters: true
+      },
       messages: args.messages
     })
   });
+  signal.throwIfAborted();
 
   const text = await response.text();
+  signal.throwIfAborted();
   if (!response.ok) {
-    throw new Error(`OpenRouter HTTP ${response.status}: ${text.slice(0, 300)}`);
+    throw new OpenRouterError(response.status, `OpenRouter HTTP ${response.status}: ${text.slice(0, 300)}`);
   }
 
-  const sse = parseSseChatResponse(text);
+  const sse = parseSseChatResponse(text, response.status);
   const json = sse ? null : (parseMaybeJson(text) as Record<string, unknown> | null);
   if (!sse && !json) {
     throw new Error(
@@ -263,7 +236,7 @@ async function performOpenRouterChatAttempt(
 
   if (sse) {
     if (sse.error) {
-      throw new Error(sse.error);
+      throw sse.error;
     }
     if (!sse.content.trim()) {
       const details = [
@@ -278,9 +251,9 @@ async function performOpenRouterChatAttempt(
     return sse.content;
   }
 
-  const upstreamError = formatOpenRouterErrorPayload(json!);
+  const upstreamError = parseOpenRouterErrorPayload(json!, response.status);
   if (upstreamError) {
-    throw new Error(upstreamError);
+    throw upstreamError;
   }
 
   const choice = (json!.choices as Array<Record<string, unknown>> | undefined)?.[0];
@@ -334,165 +307,22 @@ export async function requestOpenRouterChat(args: {
   serviceTier?: OpenRouterServiceTier;
   title: string;
 }): Promise<string> {
-  if (!args.reasoningEffort) {
-    return requestOpenRouterChatCore({
-      ...args,
-      provider: {
-        sort: args.providerSort ?? "latency",
-        allow_fallbacks: true,
-        require_parameters: true
-      }
-    });
+  const timeoutMs = parsePositiveIntegerEnv("OPENROUTER_CHAT_TIMEOUT_MS", DEFAULT_OPENROUTER_CHAT_TIMEOUT_MS);
+  const controller = new AbortController();
+  const timeoutError = new OpenRouterError(0, `OpenRouter request timed out after ${timeoutMs}ms`);
+  const { promise: deadline, reject } = Promise.withResolvers<never>();
+  const timeout = setTimeout(() => {
+    controller.abort(timeoutError);
+    reject(timeoutError);
+  }, timeoutMs);
+
+  try {
+    // Race the entire operation, including body reads and retry delays. Aborting
+    // fetch alone is insufficient when a response body does not honor its signal.
+    return await Promise.race([requestOpenRouterChatCore(args, controller.signal), deadline]);
+  } finally {
+    clearTimeout(timeout);
   }
-
-  const fallbackPlan = [
-    { useReasoning: true, useProvider: true },
-    { useReasoning: false, useProvider: true },
-    { useReasoning: true, useProvider: false },
-    { useReasoning: false, useProvider: false }
-  ];
-  const provider = {
-    sort: args.providerSort ?? "latency",
-    allow_fallbacks: true,
-    require_parameters: true
-  };
-
-  for (let i = 0; i < fallbackPlan.length; i += 1) {
-    const plan = fallbackPlan[i];
-    try {
-      return await requestOpenRouterChatCore({
-        apiKey: args.apiKey,
-        model: args.model,
-        messages: args.messages,
-        temperature: args.temperature,
-        reasoningEffort: plan.useReasoning ? args.reasoningEffort : undefined,
-        serviceTier: args.serviceTier,
-        provider: plan.useProvider ? provider : null,
-        title: args.title
-      });
-    } catch (error) {
-      if (
-        i < fallbackPlan.length - 1 &&
-        error instanceof Error &&
-        error.message.includes("OpenRouter HTTP 404:") &&
-        errorLooksProviderRoutingFailure(error.message)
-      ) {
-        continue;
-      }
-
-      throw error;
-    }
-  }
-
-  throw new Error("OpenRouter request failed after provider/reasoning fallbacks.");
-}
-
-export async function fetchOpenRouterModelIds(): Promise<Set<string>> {
-  return (await fetchOpenRouterModelCatalog()).modelIds;
-}
-
-export async function assertOpenRouterModelExists(model: string): Promise<void> {
-  const normalizedModel = model.trim();
-  if (!normalizedModel) {
-    throw new Error("model is required.");
-  }
-
-  const catalog = await fetchOpenRouterModelCatalog();
-  if (!catalog.modelIds.has(normalizedModel)) {
-    throw new Error(`OpenRouter model does not exist: ${normalizedModel}`);
-  }
-}
-
-export async function assertOpenRouterModelSupportsAudio(model: string): Promise<void> {
-  const normalizedModel = model.trim();
-  if (!normalizedModel) {
-    throw new Error("model is required.");
-  }
-
-  let catalog = await fetchOpenRouterModelCatalog();
-  if (!catalog.modelIds.has(normalizedModel)) {
-    // Tests and long-running processes may carry a stale cache while users type a new model id.
-    catalog = await fetchOpenRouterModelCatalog({ forceRefresh: true });
-  }
-
-  if (!catalog.modelIds.has(normalizedModel)) {
-    throw new Error(`OpenRouter model does not exist: ${normalizedModel}`);
-  }
-
-  const inputModalities = catalog.inputModalitiesByModel.get(normalizedModel) || new Set<string>();
-  if (!inputModalities.has("audio")) {
-    throw new Error(`OpenRouter model does not support audio input: ${normalizedModel}`);
-  }
-}
-
-async function fetchOpenRouterModelCatalog(options: { forceRefresh?: boolean } = {}): Promise<{
-  modelIds: Set<string>;
-  inputModalitiesByModel: Map<string, Set<string>>;
-}> {
-  const now = Date.now();
-  if (
-    !options.forceRefresh &&
-    cachedModelIds &&
-    cachedModelCapabilities &&
-    now - cachedModelCatalogAt < MODEL_CACHE_TTL_MS
-  ) {
-    return {
-      modelIds: cachedModelIds,
-      inputModalitiesByModel: cachedModelCapabilities
-    };
-  }
-
-  const response = await fetch(OPENROUTER_MODELS_URL, {
-    method: "GET",
-    headers: {
-      Accept: "application/json"
-    }
-  });
-
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`OpenRouter models HTTP ${response.status}: ${text.slice(0, 300)}`);
-  }
-
-  const json = parseMaybeJson(text);
-  const data = isObject(json) && Array.isArray(json.data) ? json.data : [];
-  const modelIds = new Set<string>();
-  const inputModalitiesByModel = new Map<string, Set<string>>();
-
-  for (const item of data) {
-    if (!isObject(item) || typeof item.id !== "string" || !item.id.trim()) {
-      continue;
-    }
-    const id = item.id.trim();
-    modelIds.add(id);
-    const architecture = isObject(item.architecture) ? item.architecture : {};
-    const rawInputModalities = Array.isArray(architecture.input_modalities)
-      ? architecture.input_modalities
-      : Array.isArray(item.input_modalities)
-        ? item.input_modalities
-        : [];
-    inputModalitiesByModel.set(
-      id,
-      new Set(
-        rawInputModalities
-          .filter((value): value is string => typeof value === "string")
-          .map((value) => value.trim().toLowerCase())
-          .filter(Boolean)
-      )
-    );
-  }
-
-  if (!modelIds.size) {
-    throw new Error("OpenRouter returned no model ids.");
-  }
-
-  cachedModelIds = modelIds;
-  cachedModelCapabilities = inputModalitiesByModel;
-  cachedModelCatalogAt = now;
-  return {
-    modelIds,
-    inputModalitiesByModel
-  };
 }
 
 function fmtCredits(value: number | null): string {
