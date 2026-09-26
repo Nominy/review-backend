@@ -203,17 +203,24 @@ function normalizeConcurrency(value: number | undefined, defaultConcurrency: num
 async function runWithConcurrency<T>(
   items: T[],
   concurrency: number,
-  worker: (item: T, index: number) => Promise<void>
+  worker: (item: T, index: number, isStopped: () => boolean) => Promise<void>
 ): Promise<void> {
   let nextIndex = 0;
+  let stopped = false;
+  const isStopped = () => stopped;
   const workerCount = Math.min(items.length, concurrency);
 
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (nextIndex < items.length) {
+      while (!stopped && nextIndex < items.length) {
         const index = nextIndex;
         nextIndex += 1;
-        await worker(items[index]!, index);
+        try {
+          await worker(items[index]!, index, isStopped);
+        } catch (error) {
+          stopped = true;
+          throw error;
+        }
       }
     })
   );
@@ -495,7 +502,7 @@ export async function generateDraft(
   const draftRows: Array<DraftRowResult | undefined> = new Array(request.rows.length);
   let completedRowCount = 0;
 
-  await runWithConcurrency(request.rows, rowConcurrency, async (currentRow, index) => {
+  await runWithConcurrency(request.rows, rowConcurrency, async (currentRow, index, isStopped) => {
     const audioWarnings: string[] = [];
     let audioClips: AudioCueClipInput[] | undefined;
 
@@ -560,6 +567,10 @@ export async function generateDraft(
           ...audioWarnings
         ]
       };
+    }
+
+    if (isStopped()) {
+      return;
     }
 
     if (!rowResult) {

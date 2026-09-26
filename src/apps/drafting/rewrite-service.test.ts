@@ -538,6 +538,52 @@ describe("generateDraft", () => {
     expect(completedRows).toEqual([]);
   });
 
+  test("stops queued rows and suppresses in-flight results after a terminal provider failure", async () => {
+    const rows = Array.from({ length: 4 }, (_, index) => ({
+      ...baseRequest.rows[0]!,
+      rowId: `r${index + 1}`,
+      index
+    }));
+    const terminalError = new OpenRouterError(403, "Provider access denied");
+    const firstRow = Promise.withResolvers<string>();
+    const secondRow = Promise.withResolvers<string>();
+    const startedRows: string[] = [];
+    const completedRows: string[] = [];
+    const result = generateDraft(
+      { ...baseRequest, rows },
+      {
+        rowConcurrency: 2,
+        rewriteRow: (context) => {
+          startedRows.push(context.currentRow.rowId);
+          if (context.currentRow.rowId === "r1") {
+            return firstRow.promise;
+          }
+          if (context.currentRow.rowId === "r2") {
+            return secondRow.promise;
+          }
+          return Promise.resolve(context.currentRow.text);
+        },
+        onRowComplete: ({ row }) => {
+          completedRows.push(row.rowId);
+        }
+      }
+    );
+    const failure = result.catch((error: unknown) => error);
+
+    expect(startedRows).toEqual(["r1", "r2"]);
+    firstRow.reject(terminalError);
+    expect(await failure).toBe(terminalError);
+    expect(completedRows).toEqual([]);
+
+    secondRow.resolve("Privet.");
+    // Advance one event-loop turn so the settled rewrite and scheduler have drained.
+    await delay(0);
+
+    expect(startedRows).toEqual(["r1", "r2"]);
+    expect(completedRows).toEqual([]);
+    await expect(result).rejects.toBe(terminalError);
+  });
+
   test("uses flex service tier for normal model requests by default", async () => {
     let postedBody: any = null;
     globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
