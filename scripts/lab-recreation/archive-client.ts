@@ -38,7 +38,7 @@ export const archiveTransport = {
       annotations: snapshot.annotations.map(row => ({ ...row, type: 'transcription', reviewActionId: snapshot.actionId, speaker: tracks.indexOf(row.processedRecordingId) + 1, speakerId: row.processedRecordingId })),
       transcriptionChunkProcessedRecordings: tracks.map((id, index) => ({ id, processedRecordingId: id, chunkedProcessedRecordingId: id, transcriptionChunkId: snapshot.actionId, speaker: index + 1, startTimeInSeconds: 0, endTimeInSeconds: duration, label: 'Track ' + (index + 1) })), processedRecordingUriMap: Object.fromEntries(tracks.map(id => [id, 'archive-unavailable:' + id]))
     }));
-    scenario = { scenario: 'archive', project: { projectId, category: 'transcription', projectName: 'Archived transcript', name: 'Archived transcript' }, worker: { id: viewer, name: 'Archive viewer' },
+    scenario = { scenario: 'archive', project: { projectId, category: 'transcription', productKind: 'transcription', projectName: 'Archived transcript', name: 'Archived transcript' }, worker: { id: viewer, name: 'Archive viewer' },
       action: actions[1] as ScenarioState['action'], referenceAction: actions[0], projectId, readOnly: true, route: location.pathname + location.search,
       page: { path: location.pathname, search: location.search, showTaskLookupModal: false }, pageProps: { showTaskLookupModal: false }, audio: { transport: 'fetch' } };
     const audioRecordings = tracks.flatMap(id => {
@@ -46,7 +46,7 @@ export const archiveTransport = {
       return recording ? [{ ...recording, id: recording.id || id, processedRecordingId: id, chunkedProcessedRecordingId: recording.chunkedProcessedRecordingId || id, processedRecordingUrl: playableUrl(recording.processedRecordingUrl), label: 'Track ' + (tracks.indexOf(id) + 1) }] : [];
     });
     document.documentElement.dataset.archiveAudio = audioRecordings.length ? 'available' : 'missing';
-    scenario.archiveWorkbenchProps = { reviewActionId: archive.current.actionId, reviewActionLevel: archive.current.actionLevel, transcriptionChunkProcessedRecordings: audioRecordings, annotations: actions[1].annotations, linterErrors: archive.current.lintErrors, mode: 'transcription', projectId, settingsProjectId: projectId, projectCategory: 'transcription', isAdmin: false, processedTranscriptionId: '', queueId: projectId, readOnly: true, isRTL: false, initialFeedbackOpen: false };
+    scenario.archiveWorkbenchProps = { reviewActionId: archive.current.actionId, reviewActionLevel: archive.current.actionLevel, transcriptionChunkProcessedRecordings: audioRecordings, annotations: actions[1].annotations, linterErrors: archive.current.lintErrors, mode: 'transcription', projectId, settingsProjectId: projectId, projectCategory: 'transcription', productKind: 'transcription', isAdmin: false, processedTranscriptionId: '', queueId: projectId, readOnly: true, isRTL: false, initialFeedbackOpen: false };
     return scenario;
   },
   async request(procedure: string, input: unknown) {
@@ -57,6 +57,7 @@ export const archiveTransport = {
       case 'transcriptions.getWorkerPermissionsForProject': return [{ reviewQueueId: projectId, level: 2, tag: 'practice' }];
       case 'transcriptions.checkActiveClaimForQueue': return null;
       case 'transcriptions.getReviewActionDataById': return action(body.reviewActionId);
+      case 'transcriptionFeedbackForm.isFeedbackApplicable': action(body.reviewActionId); return false;
       case 'transcriptions.getAnnotationsByReviewActionId': { const item = action(body.reviewActionId); return { annotations: item.annotations, lintErrors: item.lintErrors }; }
       case 'transcriptions.getReviewActionsForChunk': case 'annotations.getReviewActionsForRecordingChunk':
         return actions.filter(item => item.actionId !== (body.excludeReviewActionId || body.reviewActionId)).map(item => ({ id: item.actionId, reviewActionId: item.actionId, level: item.actionLevel, actionLevel: item.actionLevel, workerId: viewer, createdAt: archive.loggedAt, decision: item.actionDecision }));
