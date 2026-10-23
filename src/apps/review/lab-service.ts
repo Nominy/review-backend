@@ -21,7 +21,7 @@ export function labPromptSettings() {
   } };
 }
 
-export async function replayLabTask(body: unknown, apiKey = '') {
+export async function replayLabTask(body: unknown, apiKey = '', model = config.openRouterModel) {
   const input = body as { historyId?: string; kind?: string; systemPrompt?: string; categories?: unknown[]; previewOnly?: boolean };
   if (!input || !['classifier', 'grader'].includes(input.kind || '') || typeof input.historyId !== 'string'
     || typeof input.systemPrompt !== 'string' || !input.systemPrompt.trim() || input.systemPrompt.length > 40000) {
@@ -31,8 +31,8 @@ export async function replayLabTask(body: unknown, apiKey = '') {
   if (input.kind === 'grader') {
     validateGradingInput(task);
     const prompts = gradingPrompts(gradingMetrics(task.original, task.current, task.reviewActionId).promptPacket);
-    if (input.previewOnly) return { prompts: { ...prompts, systemPrompt: composeReviewSystemPrompt(input.systemPrompt) }, model: config.openRouterModel };
-    return generateGrades(task, undefined, input.systemPrompt, apiKey);
+    if (input.previewOnly) return { prompts: { ...prompts, systemPrompt: composeReviewSystemPrompt(input.systemPrompt) }, model };
+    return generateGrades(task, undefined, input.systemPrompt, apiKey, model);
   }
   if (!Array.isArray(input.categories) || input.categories.length !== 5) throw Object.assign(new Error('All five template categories are required.'), { statusCode: 400 });
   const files = input.categories.map((value, index) => {
@@ -43,9 +43,9 @@ export async function replayLabTask(body: unknown, apiKey = '') {
   const computed = computeReviewMetrics(task.original, task.current, task.reviewActionId, task.babelDiff);
   const prompts = buildPrompts(computed.promptPacket, registry.promptCatalog);
   prompts.systemPrompt = composeReviewSystemPrompt(input.systemPrompt);
-  if (input.previewOnly) return { prompts, model: config.openRouterModel };
+  if (input.previewOnly) return { prompts, model };
   if (!apiKey) throw new Error('Replay requires an OpenRouter API key.');
-  const result = await sendToOpenRouter({ apiKey, model: config.openRouterModel, prompts, registry });
+  const result = await sendToOpenRouter({ apiKey, model, prompts, registry });
   const changeIds = new Set(extractChanges(computed.promptPacket).map(change => change.index));
   if (result.classifications.some(item => !changeIds.has(item.change))) throw new Error('Model returned an unknown change number.');
   return { ...result, ...renderFeedbackFromTemplateMatches(task.reviewActionId, result.findings, registry) };

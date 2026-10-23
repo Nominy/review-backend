@@ -1,4 +1,4 @@
-import { requestApiKey, keyUsage } from "../../shared/review-key";
+import { requestApiKey, requestModel, keyUsage } from "../../shared/review-key";
 import { reviewGuidelines, CATEGORY_LABELS } from "../../shared/guidelines";
 import { gradingPolicy } from '../grading/policy';
 import { fileURLToPath } from "node:url";
@@ -310,7 +310,7 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
   }).post('/api/templates-lab/replay', async ({ headers, body, set }) => {
     const blocked = requireTemplatesLabAccess(headers.authorization, set);
     if (blocked) return blocked;
-    try { return await replayLabTask(body, isObject(body) && body.previewOnly === true ? '' : requestApiKey(headers)); }
+    try { return await replayLabTask(body, isObject(body) && body.previewOnly === true ? '' : requestApiKey(headers), requestModel(headers)); }
     catch (error) { set.status = getErrorStatus(error, 502); return { error: getErrorMessage(error) }; }
   }).get('/templates-lab/workspace.js', ({ headers, set }) => {
     const blocked = requireTemplatesLabAccess(headers.authorization, set);
@@ -375,7 +375,7 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           original: body.original,
           current: body.current,
           babelDiff: body.babelDiff ?? null
-        }, requestApiKey(headers));
+        }, requestApiKey(headers), requestModel(headers));
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         set.status = msg.includes("required") || msg.includes("Body") ? 400 : 500;
@@ -390,7 +390,7 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           original: body.original,
           current: body.current,
           babelDiff: body.babelDiff ?? null
-        }, requestApiKey(headers));
+        }, requestApiKey(headers), requestModel(headers));
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         set.status = msg.includes("required") || msg.includes("Body") ? 400 : 500;
@@ -466,7 +466,7 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
       try {
         return await generateInteractiveTemplateSuggestions({
           sessionId: params.sessionId
-        }, requestApiKey(headers));
+        }, requestApiKey(headers), requestModel(headers));
       } catch (error) {
         const message = getErrorMessage(error);
         set.status = message.includes("not found") ? 404 : getErrorStatus(error, 500);

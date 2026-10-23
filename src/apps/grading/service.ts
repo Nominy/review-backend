@@ -38,11 +38,10 @@ export function validateGrades(raw: string, packet: PromptPacket): Grade[] {
 }
 
 type ModelCall = (prompts: { systemPrompt: string; userPrompt: string }) => Promise<string>;
-export async function generateGrades(input: GradingInput, callModel?: ModelCall, systemPrompt?: string, apiKey = '') {
+export async function generateGrades(input: GradingInput, callModel?: ModelCall, systemPrompt?: string, apiKey = '', model = config.openRouterModel) {
   const computed = computeReviewMetrics(input.original, input.current, input.reviewActionId);
   const prompts = buildPrompts(computed.promptPacket);
   prompts.systemPrompt = composeReviewSystemPrompt(systemPrompt ?? effectivePrompt('grader', prompts.systemPrompt));
-  const model = config.openRouterModel;
   const send = callModel ?? (async (prompts) => {
     if (!apiKey) throw new Error('Grading backend requires an OpenRouter API key.');
     return requestOpenRouterChat({ apiKey, model, title: 'Babel Review Grader', temperature: 0,

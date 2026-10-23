@@ -407,7 +407,7 @@ async function computeReviewOutcome(input: {
   original: NormalizedState;
   current: NormalizedState;
   babelDiff?: BabelDiffPayload | null;
-}, apiKey = ''): Promise<{
+}, apiKey = '', requestedModel = config.openRouterModel): Promise<{
   prepared: PreparedPayload;
   llm: GenerateResponse["llm"];
   changes: CreateReviewSessionResponse["changes"];
@@ -418,7 +418,7 @@ async function computeReviewOutcome(input: {
   const changes = extractChanges(prepared.promptPacket);
 
   let rawContent = JSON.stringify({ classifications: [] });
-  let model = config.openRouterTestMode ? "test-mode" : config.openRouterModel;
+  let model = config.openRouterTestMode ? "test-mode" : requestedModel;
   let latencyMs = 0;
   let receivedAt = new Date().toISOString();
   let classifications: ReviewClassification[] = [];
@@ -428,7 +428,7 @@ async function computeReviewOutcome(input: {
   if (!config.openRouterTestMode) {
     const llmSelection = await sendToOpenRouter({
       apiKey,
-      model: config.openRouterModel,
+      model: requestedModel,
       prompts: prepared.prompts,
       registry: getTemplateRegistry()
     });
@@ -482,7 +482,7 @@ export async function generateFeedback(input: {
   original: NormalizedState;
   current: NormalizedState;
   babelDiff?: BabelDiffPayload | null;
-}, apiKey = ''): Promise<GenerateResponse> {
+}, apiKey = '', model = config.openRouterModel): Promise<GenerateResponse> {
   try {
     await logReviewTextPair({
       reviewActionId: input.reviewActionId,
@@ -497,7 +497,7 @@ export async function generateFeedback(input: {
     );
   }
 
-  const outcome = await computeReviewOutcome(input, apiKey);
+  const outcome = await computeReviewOutcome(input, apiKey, model);
   const result: GenerateResponse = {
     prepared: outcome.prepared,
     llm: outcome.llm
@@ -526,8 +526,8 @@ export async function createInteractiveReviewSession(input: {
   original: NormalizedState;
   current: NormalizedState;
   babelDiff?: BabelDiffPayload | null;
-}, apiKey = ''): Promise<CreateReviewSessionResponse> {
-  const outcome = await computeReviewOutcome(input, apiKey);
+}, apiKey = '', model = config.openRouterModel): Promise<CreateReviewSessionResponse> {
+  const outcome = await computeReviewOutcome(input, apiKey, model);
   const session = await createStoredReviewSession(config.reviewSessionsDir, {
     reviewActionId: input.reviewActionId,
     original: input.original,
@@ -734,7 +734,7 @@ export async function clearInteractiveReviewSessionCardTemplateMatch(input: {
 
 export async function generateInteractiveTemplateSuggestions(input: {
   sessionId: string;
-}, apiKey = ''): Promise<CreateReviewSessionResponse> {
+}, apiKey = '', model = config.openRouterModel): Promise<CreateReviewSessionResponse> {
   const existing = await getReviewSession(config.reviewSessionsDir, input.sessionId);
   if (!existing) {
     throw new Error("Review session not found.");
@@ -743,7 +743,7 @@ export async function generateInteractiveTemplateSuggestions(input: {
   const proposals = await generateTemplateSuggestions({
     session: existing,
     openRouterApiKey: apiKey,
-    model: config.openRouterModel,
+    model,
     testMode: config.openRouterTestMode
   });
 

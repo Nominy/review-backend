@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'bun:test';
-import { keyUsage, requestApiKey } from "./review-key";
+import { keyUsage, requestApiKey, requestModel } from "./review-key";
 import { config } from '../config';
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -11,6 +11,16 @@ it('keeps a supplied key request-local and never substitutes the server key', ()
   expect(() => requestApiKey({})).toThrow('required');
   expect(() => requestApiKey({ 'x-openrouter-key': ' ' })).toThrow('required');
   expect(config.openRouterApiKey).toBe(original);
+});
+
+it('uses the user-selected model and falls back to the server default only when none is sent', () => {
+  expect(requestModel({ 'x-openrouter-model': ' anthropic/claude-sonnet-4.5 ' })).toBe('anthropic/claude-sonnet-4.5');
+  expect(requestModel({ 'x-openrouter-model': 'openai/gpt-oss-20b:free' })).toBe('openai/gpt-oss-20b:free');
+  expect(requestModel({})).toBe(config.openRouterModel);
+  expect(requestModel({ 'x-openrouter-model': '  ' })).toBe(config.openRouterModel);
+  for (const bad of ['gpt-4o', 'a/b c', '../etc/passwd', `x/${'a'.repeat(200)}`]) {
+    expect(() => requestModel({ 'x-openrouter-model': bad })).toThrow('model ID');
+  }
 });
 
 it('isolates simultaneous key usage checks and returns only usage fields', async () => {

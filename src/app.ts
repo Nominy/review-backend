@@ -22,7 +22,7 @@ export function createApp(): AnyElysia {
       cors({
         origin: config.corsOrigin,
         methods: ["GET", "POST", "PUT", "OPTIONS"],
-        allowedHeaders: ["Content-Type", "Authorization", "X-OpenRouter-Key"]
+        allowedHeaders: ["Content-Type", "Authorization", "X-OpenRouter-Key", "X-OpenRouter-Model"]
       })
     )
     .get("/", () => ({

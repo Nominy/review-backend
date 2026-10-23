@@ -1,3 +1,17 @@
+import { config } from '../config';
+
+const MODEL_ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i;
+
+/** OpenRouter model chosen by the user in the extension; falls back to the server default. */
+export function requestModel(headers: Record<string, string | undefined>): string {
+  const supplied = headers['x-openrouter-model']?.trim();
+  if (!supplied) return config.openRouterModel;
+  if (supplied.length > 128 || !MODEL_ID.test(supplied)) {
+    throw Object.assign(new Error('A valid OpenRouter model ID is required (for example google/gemini-3.7-flash).'), { statusCode: 400 });
+  }
+  return supplied;
+}
+
 export function requestApiKey(headers: Record<string, string | undefined>): string {
   const supplied = headers['x-openrouter-key'];
   if (!supplied?.trim() || supplied.length > 512) throw new Error('An OpenRouter key is required.');
