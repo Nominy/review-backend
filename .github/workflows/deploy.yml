@@ -25,6 +25,7 @@ jobs:
       - name: Check out shared build dependencies
         env:
           BABEL_EXTENSION_PLATFORM_REF: ${{ vars.BABEL_EXTENSION_PLATFORM_REF }}
+          BABEL_EXTENSION_PLATFORM_SSH_KEY: ${{ secrets.BABEL_EXTENSION_PLATFORM_SSH_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -32,8 +33,15 @@ jobs:
             echo "::error::Set BABEL_EXTENSION_PLATFORM_REF to the published shared-platform commit SHA providing the frontend UI and E2E build exports."
             exit 1
           fi
-          mkdir -p ../../shared
-          git clone https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
+          test -n "$BABEL_EXTENSION_PLATFORM_SSH_KEY"
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$BABEL_EXTENSION_PLATFORM_SSH_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          export GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          mkdir -p ~/.ssh ../../shared
+          ssh-keyscan github.com >> ~/.ssh/known_hosts
+          git clone git@github.com:Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
           git -C ../../shared/babel-extension-platform checkout "$BABEL_EXTENSION_PLATFORM_REF"
 
       - name: Set up Bun

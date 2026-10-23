@@ -44,7 +44,7 @@ The browser check also needs Review Helper's dependencies installed. It runs aga
 
 Build Lab assets before starting `bun run start`. Configure the reverse proxy with `deploy/Caddyfile` or `deploy/nginx.reviewgen.ovh.conf`; keep the backend on `127.0.0.1:3001` and allow `https://dashboard.babel.audio` in CORS.
 
-For `.github/workflows/deploy.yml`, set repository variable `BABEL_EXTENSION_PLATFORM_REF` to the published shared-platform commit SHA containing the required package exports. The workflow requires this pin rather than a floating branch.
+For `.github/workflows/deploy.yml`, set repository variable `BABEL_EXTENSION_PLATFORM_REF` to the published shared-platform commit SHA containing the required package exports. The workflow requires this pin rather than a floating branch. Set `BABEL_EXTENSION_PLATFORM_SSH_KEY` to a read-only deploy key for the private shared-platform repository.
 
 ```sh
 npm install -g pm2
