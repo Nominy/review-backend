@@ -16,12 +16,12 @@ import { composeReviewSystemPrompt } from "../../shared/guidelines";
 
 export function labPromptSettings() {
   const empty: NormalizedState = { actionId: '', actionLevel: 1, actionDecision: '', annotations: [], recordings: [], lintErrors: [], capturedAt: '' };
-  return { ...readPromptSettings(), model: config.openRouterModel, defaults: {
+  return { ...readPromptSettings(), model: config.reviewDecisionModel, defaults: {
     classifier: buildSystemPrompt(), grader: gradingPrompts(gradingMetrics(empty, empty, '').promptPacket).systemPrompt
   } };
 }
 
-export async function replayLabTask(body: unknown, apiKey = '', model = config.openRouterModel) {
+export async function replayLabTask(body: unknown, apiKey = '', model = config.reviewDecisionModel) {
   const input = body as { historyId?: string; kind?: string; systemPrompt?: string; categories?: unknown[]; previewOnly?: boolean };
   if (!input || !['classifier', 'grader'].includes(input.kind || '') || typeof input.historyId !== 'string'
     || typeof input.systemPrompt !== 'string' || !input.systemPrompt.trim() || input.systemPrompt.length > 40000) {
@@ -44,9 +44,8 @@ export async function replayLabTask(body: unknown, apiKey = '', model = config.o
   const prompts = buildPrompts(computed.promptPacket, registry.promptCatalog);
   prompts.systemPrompt = composeReviewSystemPrompt(input.systemPrompt);
   if (input.previewOnly) return { prompts, model };
-  if (!apiKey) throw new Error('Replay requires an OpenRouter API key.');
-  const result = await sendToOpenRouter({ apiKey, model, prompts, registry });
-  const changeIds = new Set(extractChanges(computed.promptPacket).map(change => change.index));
-  if (result.classifications.some(item => !changeIds.has(item.change))) throw new Error('Model returned an unknown change number.');
+  const changes = extractChanges(computed.promptPacket);
+  if (changes.length && !apiKey) throw new Error('Replay requires an OpenRouter API key.');
+  const result = await sendToOpenRouter({ apiKey, model, prompts, changes, registry });
   return { ...result, ...renderFeedbackFromTemplateMatches(task.reviewActionId, result.findings, registry) };
 }

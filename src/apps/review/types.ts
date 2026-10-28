@@ -269,7 +269,6 @@ export type GenerateResponse = {
     matchedTemplateIds: string[];
     classifications: ReviewClassification[];
     templateRegistryVersion: string;
-    repaired?: boolean;
   };
 };
 

@@ -13,11 +13,12 @@ it('keeps a supplied key request-local and never substitutes the server key', ()
   expect(config.openRouterApiKey).toBe(original);
 });
 
-it('uses the user-selected model and falls back to the server default only when none is sent', () => {
-  expect(requestModel({ 'x-openrouter-model': ' anthropic/claude-sonnet-4.5 ' })).toBe('anthropic/claude-sonnet-4.5');
-  expect(requestModel({ 'x-openrouter-model': 'openai/gpt-oss-20b:free' })).toBe('openai/gpt-oss-20b:free');
-  expect(requestModel({})).toBe(config.openRouterModel);
-  expect(requestModel({ 'x-openrouter-model': '  ' })).toBe(config.openRouterModel);
+it('preserves free-form model selection and defaults only when no model is supplied', () => {
+  expect(requestModel({ 'x-openrouter-model': ' typesafe/jev-1.14 ' })).toBe('typesafe/jev-1.14');
+  expect(requestModel({ 'x-openrouter-model': 'cloudflare/clef-omni' })).toBe('cloudflare/clef-omni');
+  expect(requestModel({ 'x-openrouter-model': 'custom/decision-model' })).toBe('custom/decision-model');
+  expect(requestModel({})).toBe(config.reviewDecisionModel);
+  expect(requestModel({ 'x-openrouter-model': '  ' })).toBe(config.reviewDecisionModel);
   for (const bad of ['gpt-4o', 'a/b c', '../etc/passwd', `x/${'a'.repeat(200)}`]) {
     expect(() => requestModel({ 'x-openrouter-model': bad })).toThrow('model ID');
   }

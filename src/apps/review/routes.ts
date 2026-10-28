@@ -466,7 +466,7 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
       try {
         return await generateInteractiveTemplateSuggestions({
           sessionId: params.sessionId
-        }, requestApiKey(headers), requestModel(headers));
+        }, requestApiKey(headers));
       } catch (error) {
         const message = getErrorMessage(error);
         set.status = message.includes("not found") ? 404 : getErrorStatus(error, 500);

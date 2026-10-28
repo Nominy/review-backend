@@ -1,71 +1,70 @@
 import { config } from '../../config';
-import { effectivePrompt } from "../../shared/prompt-settings";
-import { requestOpenRouterChat } from '../../shared/openrouter-client';
-import { computeReviewMetrics } from "./metrics";
-import { buildPrompts } from "./prompt";
-import { CATEGORIES } from "./rules";
-import type { CategoryName, NormalizedState, PromptPacket } from "./types";
-import { composeReviewSystemPrompt } from "../../shared/guidelines";
+import { effectivePrompt } from '../../shared/prompt-settings';
+import { requestOpenRouterDecisions, resolveReviewDecisionModel, type DecisionQuestion, type DecisionResult } from '../../shared/openrouter-decisions';
+import { computeReviewMetrics } from './metrics';
+import { buildGradeQuestions, buildPrompts, SCORE_RUBRIC } from './prompt';
+import { CATEGORIES } from './rules';
+import type { CategoryName, NormalizedState, PromptPacket } from './types';
+import { composeReviewSystemPrompt } from '../../shared/guidelines';
 
-export const GRADING_VERSION = 'guidelines-2026-09-v4';
+export const GRADING_VERSION = 'guidelines-2026-10-decisions-v5';
 export type GradingInput = { reviewActionId: string; original: NormalizedState; current: NormalizedState };
 export type Grade = { category: CategoryName; score: 1 | 2 | 3; note: string };
-const evidenceKeys = ['wordAccuracy', 'timestampAccuracy', 'punctuationFormatting', 'tagsEmphasis', 'segmentation'] as const;
+const evidenceKeys = {
+  'Word Accuracy': 'wordAccuracy',
+  'Timestamp Accuracy': 'timestampAccuracy',
+  'Punctuation & Formatting': 'punctuationFormatting',
+  'Tags & Emphasis': 'tagsEmphasis',
+  Segmentation: 'segmentation'
+} as const;
 
-/** Validate every category before returning any grades; never invent missing model scores. */
-export function validateGrades(raw: string, packet: PromptPacket): Grade[] {
-  const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  const parsed = JSON.parse(text);
-  if (!Array.isArray(parsed?.feedback) || parsed.feedback.length !== CATEGORIES.length) {
-    throw new Error('The grader must return all five categories.');
+/** Validate the whole questionnaire before producing any grades, including injected callers. */
+export function gradesFromDecisions(choices: Record<string, string>, packet: PromptPacket): Grade[] {
+  if (!choices || typeof choices !== 'object' || Array.isArray(choices)
+    || Object.keys(choices).length !== CATEGORIES.length
+    || Object.keys(choices).some(category => !CATEGORIES.includes(category as CategoryName))) {
+    throw new Error('The grader must return exactly all five categories.');
   }
-  const seen = new Set<string>();
-  for (const item of parsed.feedback) {
-    if (!item || !CATEGORIES.includes(item.category) || seen.has(item.category)
-      || !Number.isInteger(item.score) || item.score < 1 || item.score > 3
-      || typeof item.note !== 'string' || !item.note.trim() || item.note.length > 500) {
-      throw new Error('The grader returned an invalid category, score, or explanation.');
-    }
-    seen.add(item.category);
-    if (item.score > packet.scoreCaps[item.category as CategoryName]) {
-      throw new Error(`The grade for ${item.category} exceeds its evidence-based score cap.`);
+  const questions = buildGradeQuestions(packet);
+  for (const category of CATEGORIES) {
+    if (!Object.hasOwn(choices, category) || typeof choices[category] !== 'string'
+      || !Object.hasOwn(questions[category].criteria, choices[category])) {
+      throw new Error(`The grader returned an invalid choice or exceeded the score cap for ${category}.`);
     }
   }
   return CATEGORIES.map(category => {
-    const item = parsed.feedback.find((item: Grade) => item.category === category);
-    return { category, score: item.score, note: item.note.trim() };
+    const score = Number(choices[category]) as 1 | 2 | 3;
+    const evidence = packet.categoryEvidence[evidenceKeys[category]];
+    // This is an application-generated rubric explanation, not model-authored prose.
+    const note = `По выбранной оценке ${score}: ${SCORE_RUBRIC[score]} В пакете категории: ${evidence.count} первичных правок; верхняя граница оценки: ${packet.scoreCaps[category]}.`;
+    return { category, score, note };
   });
 }
 
-type ModelCall = (prompts: { systemPrompt: string; userPrompt: string }) => Promise<string>;
-export async function generateGrades(input: GradingInput, callModel?: ModelCall, systemPrompt?: string, apiKey = '', model = config.openRouterModel) {
+type ModelCall = (request: { state: unknown[]; questions: Record<string, DecisionQuestion> }) => Promise<DecisionResult>;
+export async function generateGrades(input: GradingInput, callModel?: ModelCall, systemPrompt?: string, apiKey = '', model = config.reviewDecisionModel) {
   const computed = computeReviewMetrics(input.original, input.current, input.reviewActionId);
   const prompts = buildPrompts(computed.promptPacket);
-  prompts.systemPrompt = composeReviewSystemPrompt(systemPrompt ?? effectivePrompt('grader', prompts.systemPrompt));
-  const send = callModel ?? (async (prompts) => {
-    if (!apiKey) throw new Error('Grading backend requires an OpenRouter API key.');
-    return requestOpenRouterChat({ apiKey, model, title: 'Babel Review Grader', temperature: 0,
-      messages: [{ role: 'system', content: prompts.systemPrompt }, { role: 'user', content: prompts.userPrompt }] });
-  });
-  let grades: Grade[];
-  let repaired = false;
+  const instructions = composeReviewSystemPrompt(systemPrompt ?? effectivePrompt('grader', prompts.systemPrompt));
+  const request = {
+    state: [instructions, prompts.userPrompt],
+    questions: buildGradeQuestions(computed.promptPacket)
+  };
+  const decisionModel = resolveReviewDecisionModel(model);
   const startedAt = Date.now();
-  const first = await send(prompts);
-  try { grades = validateGrades(first, computed.promptPacket); }
-  catch (error) {
-    repaired = true;
-    const repair = await send({ ...prompts, userPrompt: `${prompts.userPrompt}\n\nПредыдущий ответ не прошёл проверку JSON, состава категорий или верхних границ. Верни ровно пять допустимых оценок в пределах scoreCaps и пояснения по-русски.` });
-    grades = validateGrades(repair, computed.promptPacket);
-  }
+  const result = callModel ? await callModel(request) : await requestOpenRouterDecisions({
+    ...request, apiKey, model: decisionModel, title: 'Babel Review Grader'
+  });
+  const grades = gradesFromDecisions(result.choices, computed.promptPacket);
   return {
     reviewActionId: input.reviewActionId,
     originalActionId: input.original.actionId,
     version: GRADING_VERSION,
     generatedAt: new Date().toISOString(),
-    model, repaired, latencyMs: Date.now() - startedAt,
-    grades: grades.map((grade, index) => ({ ...grade,
+    model: decisionModel, repaired: false, latencyMs: Date.now() - startedAt,
+    grades: grades.map(grade => ({ ...grade,
       scoreCap: computed.promptPacket.scoreCaps[grade.category],
-      evidence: computed.promptPacket.categoryEvidence[evidenceKeys[index]]
+      evidence: computed.promptPacket.categoryEvidence[evidenceKeys[grade.category]]
     })),
     footprint: computed.promptPacket.editFootprint
   };

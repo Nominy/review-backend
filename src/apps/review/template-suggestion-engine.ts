@@ -1,6 +1,7 @@
 import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, REVIEW_INTERPRETATION } from "../../shared/guidelines";
 import { randomUUID } from "node:crypto";
-import { requestOpenRouter, parseModelJson } from "./openrouter";
+import { config } from "../../config";
+import { parseMaybeJson, requestOpenRouterChat } from "../../shared/openrouter-client";
 import { CATEGORIES } from "./rules";
 import { getTemplateRegistry } from "./template-registry";
 import { isObject } from "../../shared/http";
@@ -11,6 +12,23 @@ import type {
   TemplateSuggestionOperation,
   TemplateSuggestionProposal
 } from "./types";
+
+function parseProposalJson(text: string): unknown {
+  const direct = parseMaybeJson(text);
+  if (direct) return direct;
+  const fenced = /```json\s*([\s\S]*?)```/i.exec(text);
+  if (fenced) {
+    const parsed = parseMaybeJson(fenced[1]);
+    if (parsed) return parsed;
+  }
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    const parsed = parseMaybeJson(text.slice(start, end + 1));
+    if (parsed) return parsed;
+  }
+  throw new Error("Template suggestion response is not valid JSON.");
+}
 
 function toStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) {
@@ -227,7 +245,6 @@ function validateResponse(payload: unknown): TemplateSuggestionProposal[] {
 export async function generateTemplateSuggestions(args: {
   session: ReviewSessionRecord;
   openRouterApiKey: string;
-  model: string;
   testMode: boolean;
 }): Promise<TemplateSuggestionProposal[]> {
   const signal = buildSessionCommentBundle(args.session);
@@ -272,10 +289,16 @@ export async function generateTemplateSuggestions(args: {
     "- reportTexts — краткие практические замечания для транскрибатора на русском."
   ].join("\n");
 
-  const content = await requestOpenRouter(args.openRouterApiKey, args.model, [
-    { role: "system", content: systemPrompt },
-    { role: "user", content: userPrompt }
-  ]);
-  const parsed = parseModelJson(content);
+  const content = await requestOpenRouterChat({
+    apiKey: args.openRouterApiKey,
+    model: config.openRouterModel,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt }
+    ],
+    temperature: 0.2,
+    title: "Babel Review Template Authoring"
+  });
+  const parsed = parseProposalJson(content);
   return validateResponse(parsed);
 }

@@ -9,10 +9,8 @@ import type { Change, PromptPacket, TemplatePromptCatalog } from "./types";
  * 1. Extract a flat, numbered Change[] list from the packet
  * 2. Build a human-readable numbered list in the user prompt
  * 3. Include only the template catalog sections relevant to the change types present
- * 4. Ask the LLM to classify each change by number -> templateId
+ * 4. Supply decision instructions for one catalog choice (or none) per change
  */
-
-const RESPONSE_SCHEMA = '{"classifications": [{"change": 1, "templateId": "category.template_id"}]}';
 
 export function buildSystemPrompt(): string {
   return [
@@ -20,12 +18,10 @@ export function buildSystemPrompt(): string {
     "Исходная версия — работа L1; исправленная — версия L2. Версия L2 считается эталоном.",
     REVIEW_INTERPRETATION,
     "Структурные типы изменений — технические метки: TEXT CHANGE — текст; TIMESTAMP SHIFT — границы устойчивого сегмента 1:1; SEG ADDED/DELETED/SPLIT/MERGED — добавление, удаление, разбиение или объединение.",
-    "Используй только идентификаторы из каталога. На одну правку выбирай не более одного наиболее точного шаблона. Один шаблон может объяснять несколько правок. Не добавляй общее замечание, если ту же ошибку уже объясняет специальное.",
-    "Пропускай служебные действия без штрафа по руководству и правки, для которых нет подходящего шаблона. Не переоценивай правильность L2.",
+    "Для каждого изменения выбери один наиболее точный шаблон из критериев соответствующего вопроса или none. Один шаблон может объяснять несколько правок. Не добавляй общее замечание, если ту же ошибку уже объясняет специальное.",
+    "Выбирай none для служебных действий без штрафа по руководству и правок, для которых нет подходящего шаблона. Не переоценивай правильность L2.",
     REVIEW_DATA_BOUNDARY,
-    "Верни только строгий JSON без Markdown и пояснений вне JSON по схеме:",
-    RESPONSE_SCHEMA,
-    'Если замечаний нет, верни {"classifications": []}.'
+    "Отвечай выбором критерия для каждого вопроса; свободный текст и извлечение JSON не требуются."
   ].join("\n");
 }
 

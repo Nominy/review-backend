@@ -6,6 +6,8 @@ import { sendToOpenRouter } from "./openrouter";
 import { runDeterministicRules } from "./deterministic-rules";
 import { getTemplateRegistry } from "./template-registry";
 import { loadDefaultEnvFiles, loadEnvFile } from "../../shared/env";
+import { DEFAULT_REVIEW_DECISION_MODEL, resolveReviewDecisionModel } from "../../shared/openrouter-decisions";
+import { extractChanges } from "./change-extractor";
 import type { Annotation, NormalizedState } from "./types";
 
 type EvalSegment = {
@@ -33,12 +35,10 @@ type EvalResult = {
   missing: string[];
   unexpected: string[];
   latencyMs: number;
-  repaired: boolean;
   error?: string;
 };
 
 const FIXTURE_PATH = fileURLToPath(new URL("./smoke-eval-cases.json", import.meta.url));
-const DEFAULT_MODEL = "openai/gpt-oss-120b";
 
 function loadCases(): EvalCase[] {
   const raw = JSON.parse(readFileSync(FIXTURE_PATH, "utf8"));
@@ -136,14 +136,14 @@ async function main(): Promise<void> {
   }
 
   let apiKey = "";
-  let model = DEFAULT_MODEL;
+  let model = DEFAULT_REVIEW_DECISION_MODEL;
 
   if (!args.dryRun) {
     loadEnvFile(".env");
     loadDefaultEnvFiles();
 
     apiKey = (process.env.OPENROUTER_API_KEY || "").trim();
-    model = (process.env.OPENROUTER_MODEL || "").trim() || DEFAULT_MODEL;
+    model = resolveReviewDecisionModel(process.env.REVIEW_DECISION_MODEL);
 
     if (!apiKey) {
       throw new Error("OPENROUTER_API_KEY is required for smoke eval. Use --dry-run to skip model calls.");
@@ -169,8 +169,7 @@ async function main(): Promise<void> {
         predicted: deterministicFindings,
         missing: [],
         unexpected: [],
-        latencyMs: 0,
-        repaired: false
+        latencyMs: 0
       });
       continue;
     }
@@ -181,6 +180,7 @@ async function main(): Promise<void> {
         apiKey,
         model,
         prompts,
+        changes: extractChanges(computed.promptPacket),
         registry
       });
 
@@ -204,8 +204,7 @@ async function main(): Promise<void> {
         predicted: sorted(new Set(mergedFindings)),
         missing: sorted(new Set(graded.missing)),
         unexpected: sorted(new Set(graded.unexpected)),
-        latencyMs: response.latencyMs,
-        repaired: !!response.repaired
+        latencyMs: response.latencyMs
       });
     } catch (error) {
       results.push({
@@ -217,7 +216,6 @@ async function main(): Promise<void> {
         missing: [],
         unexpected: [],
         latencyMs: 0,
-        repaired: false,
         error: error instanceof Error ? error.message : String(error)
       });
     }
@@ -228,14 +226,10 @@ async function main(): Promise<void> {
   let requiredHits = 0;
   let totalPromptChars = 0;
   let totalLatencyMs = 0;
-  let repairCount = 0;
 
   for (const result of results) {
     totalPromptChars += result.promptChars;
     totalLatencyMs += result.latencyMs;
-    if (result.repaired) {
-      repairCount += 1;
-    }
 
     const caseRequiredCount = result.required.length;
     const caseRequiredHits = result.required.filter((item) => result.predicted.includes(item)).length;
@@ -251,8 +245,7 @@ async function main(): Promise<void> {
         `[${result.status}]`,
         result.id,
         `promptChars=${result.promptChars}`,
-        `latencyMs=${result.latencyMs}`,
-        `repaired=${result.repaired ? "yes" : "no"}`
+        `latencyMs=${result.latencyMs}`
       ].join(" ")
     );
     console.log(`  required:   ${formatList(result.required)}`);
@@ -281,7 +274,6 @@ async function main(): Promise<void> {
       `requiredHitRate=${requiredHits}/${requiredTotal} (${recallRate}%)`,
       `avgPromptChars=${avgPromptChars}`,
       `avgLatencyMs=${avgLatencyMs}`,
-      `repairs=${repairCount}`,
       `errors=${errorCount}`
     ].join(" ")
   );

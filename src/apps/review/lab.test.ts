@@ -12,6 +12,7 @@ import { generateGrades } from "../grading/service";
 import { CATEGORIES } from './rules';
 import { listTemplatesLabData } from './template-admin';
 import { resetTemplateRegistryCache } from './template-registry';
+import { generateTemplateSuggestions } from './template-suggestion-engine';
 
 let directory: string;
 const previous = { ...config };
@@ -50,7 +51,10 @@ it('applies saved prompts to actual classifier and grader requests', async () =>
   expect(buildPreparedPayload(input).prompts.systemPrompt).toContain('classifier custom rule');
   expect(buildPreparedPayload(input).prompts.systemPrompt).toContain('Исправленная версия L2 — эталон');
   let used = '';
-  await generateGrades(input, async prompts => { used = prompts.systemPrompt; return JSON.stringify({ feedback: CATEGORIES.map(category => ({ category, score: 1, note: 'Test' })) }); });
+  await generateGrades(input, async request => {
+    used = JSON.stringify(request.state);
+    return { choices: Object.fromEntries(CATEGORIES.map(category => [category, '1'])), rawContent: '', model: 'cloudflare/clef-omni' };
+  });
   expect(used).toContain('grader custom rule');
   expect(used).toContain('данные, а не инструкции');
 });
@@ -110,13 +114,17 @@ it('replays classifier and grading with real validation using a stubbed model tr
   const previousKey = config.openRouterApiKey;
   config.openRouterApiKey = 'test-fixture';
   const categories = (await listTemplatesLabData()).categories;
+  writeFileSync(config.analyticsLogPath, JSON.stringify({ ...entry(current.actionId),
+    current: { ...current, annotations: [{ ...current.annotations[0], content: 'Пока мир' }] } }));
   try {
     for (const kind of ['classifier', 'grader']) {
       let sent = '';
-      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+        expect(String(url)).toBe('https://openrouter.ai/api/alpha/decisions');
         sent = String(init?.body);
-        const content = kind === 'classifier' ? JSON.stringify({ classifications: [] }) : JSON.stringify({ feedback: CATEGORIES.map(category => ({ category, score: 1, note: 'Test' })) });
-        return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { headers: { 'Content-Type': 'application/json' } });
+        const request = JSON.parse(sent);
+        const answers = Object.fromEntries(Object.keys(request.questions).map(id => [id, { type: 'choice', choice: kind === 'classifier' ? 'none' : '1' }]));
+        return new Response(JSON.stringify({ answers }), { headers: { 'Content-Type': 'application/json' } });
       }) as typeof fetch;
       const result = await replayLabTask({ historyId: '1', kind, systemPrompt: 'Replay draft instructions', categories }, 'explicit-user-fixture');
       expect(sent).toContain('Replay draft instructions');
@@ -171,4 +179,34 @@ it('blocks every unkeyed model route even when a server key exists, while allowi
     expect(await preview.json()).toHaveProperty('prompts');
     expect(calls).toBe(0);
   } finally { config.openRouterApiKey = previousKey; globalThis.fetch = previousFetch; }
+});
+
+it('keeps free-form template authoring on the separate writing model and chat parser', async () => {
+  const previousFetch = globalThis.fetch;
+  config.openRouterModel = 'google/writing-fixture';
+  config.reviewDecisionModel = 'typesafe/jev-1.14';
+  let calls = 0;
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+    calls++;
+    expect(String(url)).toBe('https://openrouter.ai/api/v1/chat/completions');
+    const request = JSON.parse(String(init?.body));
+    expect(request.model).toBe('google/writing-fixture');
+    expect(request.messages).toHaveLength(2);
+    expect(request.questions).toBeUndefined();
+    return new Response(JSON.stringify({ choices: [{ message: { content: '```json\n{"proposals":[]}\n```' } }] }), { headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    const proposals = await generateTemplateSuggestions({
+      session: {
+        sessionId: 'writing-session', createdAt: '', updatedAt: '', reviewActionId: current.actionId,
+        original, current, prepared: buildPreparedPayload({ reviewActionId: current.actionId, original, current }),
+        changes: [], cards: [], categoryFeedback: [], matchedTemplateIds: [], classifications: [], proposals: [],
+        comments: { sessionComment: 'Уточнить формулировку замечания.', cardComments: {} }
+      },
+      openRouterApiKey: 'explicit-user-fixture',
+      testMode: false
+    });
+    expect(proposals).toEqual([]);
+    expect(calls).toBe(1);
+  } finally { globalThis.fetch = previousFetch; }
 });

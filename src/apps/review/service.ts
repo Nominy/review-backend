@@ -114,7 +114,7 @@ function toSessionResponse(session: ReviewSessionRecord): CreateReviewSessionRes
     aiReview: {
       feedback: session.categoryFeedback,
       rawContent: "",
-      model: config.openRouterTestMode ? "session-store" : config.openRouterModel,
+      model: config.openRouterTestMode ? "session-store" : config.reviewDecisionModel,
       latencyMs: 0,
       receivedAt: session.updatedAt,
       matchedTemplateIds: session.matchedTemplateIds,
@@ -377,7 +377,6 @@ function buildLlmResult(input: {
   receivedAt: string;
   matchedTemplateIds: string[];
   classifications: ReviewClassification[];
-  repaired?: boolean;
 }): GenerateResponse {
   const registry = getTemplateRegistry();
   const rendered = renderFeedbackFromTemplateMatches(
@@ -396,8 +395,7 @@ function buildLlmResult(input: {
       receivedAt: input.receivedAt,
       matchedTemplateIds: rendered.matchedTemplateIds,
       classifications: input.classifications,
-      templateRegistryVersion: registry.registryVersion,
-      ...(input.repaired ? { repaired: true } : {})
+      templateRegistryVersion: registry.registryVersion
     }
   };
 }
@@ -407,7 +405,7 @@ async function computeReviewOutcome(input: {
   original: NormalizedState;
   current: NormalizedState;
   babelDiff?: BabelDiffPayload | null;
-}, apiKey = '', requestedModel = config.openRouterModel): Promise<{
+}, apiKey = '', requestedModel = config.reviewDecisionModel): Promise<{
   prepared: PreparedPayload;
   llm: GenerateResponse["llm"];
   changes: CreateReviewSessionResponse["changes"];
@@ -423,13 +421,13 @@ async function computeReviewOutcome(input: {
   let receivedAt = new Date().toISOString();
   let classifications: ReviewClassification[] = [];
   let llmFindings: string[] = [];
-  let repaired = false;
 
   if (!config.openRouterTestMode) {
     const llmSelection = await sendToOpenRouter({
       apiKey,
       model: requestedModel,
       prompts: prepared.prompts,
+      changes,
       registry: getTemplateRegistry()
     });
 
@@ -439,7 +437,6 @@ async function computeReviewOutcome(input: {
     receivedAt = llmSelection.receivedAt;
     classifications = llmSelection.classifications;
     llmFindings = llmSelection.findings;
-    repaired = !!llmSelection.repaired;
   }
 
   const seen = new Set<string>(deterministicFindings);
@@ -459,8 +456,7 @@ async function computeReviewOutcome(input: {
     latencyMs,
     receivedAt,
     matchedTemplateIds: mergedFindings,
-    classifications,
-    repaired
+    classifications
   });
 
   return {
@@ -734,7 +730,7 @@ export async function clearInteractiveReviewSessionCardTemplateMatch(input: {
 
 export async function generateInteractiveTemplateSuggestions(input: {
   sessionId: string;
-}, apiKey = '', model = config.openRouterModel): Promise<CreateReviewSessionResponse> {
+}, apiKey = ''): Promise<CreateReviewSessionResponse> {
   const existing = await getReviewSession(config.reviewSessionsDir, input.sessionId);
   if (!existing) {
     throw new Error("Review session not found.");
@@ -743,7 +739,6 @@ export async function generateInteractiveTemplateSuggestions(input: {
   const proposals = await generateTemplateSuggestions({
     session: existing,
     openRouterApiKey: apiKey,
-    model,
     testMode: config.openRouterTestMode
   });
 
