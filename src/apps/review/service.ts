@@ -21,6 +21,7 @@ import { generateTemplateSuggestions } from "./template-suggestion-engine";
 import { CATEGORIES } from "./rules";
 import { BACKEND_VERSION } from "../../version";
 import type {
+  AnalyticsEventType,
   BabelDiffPayload,
   CategoryName,
   CreateReviewSessionResponse,
@@ -75,6 +76,40 @@ async function safeLogAnalytics(input: Parameters<typeof logReviewAnalytics>[0])
       }`
     );
   }
+}
+
+/** Logs an interactive-session step with the session's snapshots; metadata always leads with the session ID. */
+function logSessionEvent(
+  session: ReviewSessionRecord,
+  eventType: AnalyticsEventType,
+  metadata: Record<string, unknown>,
+  aiReview?: unknown
+): Promise<void> {
+  return safeLogAnalytics({
+    eventType,
+    reviewActionId: session.reviewActionId,
+    original: session.original,
+    current: session.current,
+    babelDiff: session.babelDiff,
+    prepared: session.prepared,
+    aiReview,
+    metadata: { sessionId: session.sessionId, ...metadata }
+  });
+}
+
+/** Replaces one card and recomputes the session's derived feedback; unknown cards are a 404. */
+function updateSessionCard(
+  sessionId: string,
+  cardId: string,
+  update: (card: ReviewSessionCard, session: ReviewSessionRecord) => ReviewSessionCard
+): Promise<ReviewSessionRecord> {
+  return updateReviewSession(config.reviewSessionsDir, sessionId, (current) => {
+    if (!current.cards.some((card) => card.id === cardId)) {
+      throw new Error("Review card not found.");
+    }
+    const cards = current.cards.map((card) => (card.id === cardId ? update(card, current) : card));
+    return recalculateSessionDerivedState(current, cards);
+  });
 }
 
 function toSessionResponse(session: ReviewSessionRecord): CreateReviewSessionResponse {
@@ -530,21 +565,10 @@ export async function getInteractiveReviewSession(sessionId: string): Promise<Cr
     throw new Error("Review session not found.");
   }
 
-  await safeLogAnalytics({
-    eventType: "review_session_opened",
-    reviewActionId: session.reviewActionId,
-    original: session.original,
-    current: session.current,
-    babelDiff: session.babelDiff,
-    prepared: session.prepared,
-    aiReview: {
-      feedback: session.categoryFeedback,
-      matchedTemplateIds: session.matchedTemplateIds,
-      classifications: session.classifications
-    },
-    metadata: {
-      sessionId: session.sessionId
-    }
+  await logSessionEvent(session, "review_session_opened", {}, {
+    feedback: session.categoryFeedback,
+    matchedTemplateIds: session.matchedTemplateIds,
+    classifications: session.classifications
   });
 
   return toSessionResponse(session);
@@ -580,18 +604,9 @@ export async function updateInteractiveReviewSessionComments(input: {
     };
   });
 
-  await safeLogAnalytics({
-    eventType: "review_card_commented",
-    reviewActionId: session.reviewActionId,
-    original: session.original,
-    current: session.current,
-    babelDiff: session.babelDiff,
-    prepared: session.prepared,
-    metadata: {
-      sessionId: session.sessionId,
-      commentedCardIds: Object.keys(input.cardComments || {}),
-      hasSessionComment: typeof input.sessionComment === "string" && !!input.sessionComment.trim()
-    }
+  await logSessionEvent(session, "review_card_commented", {
+    commentedCardIds: Object.keys(input.cardComments || {}),
+    hasSessionComment: typeof input.sessionComment === "string" && !!input.sessionComment.trim()
   });
 
   return toSessionResponse(session);
@@ -602,53 +617,19 @@ export async function updateInteractiveReviewSessionCardTemplateMatch(input: {
   cardId: string;
   templateId: string;
 }): Promise<CreateReviewSessionResponse> {
-  const requestedTemplateId = String(input.templateId || "").trim();
-  const registry = getTemplateRegistry();
-  const template = registry.templatesById.get(requestedTemplateId) || null;
-
-  if (!requestedTemplateId) {
-    throw new Error("templateId is required.");
-  }
-
+  const template = getTemplateRegistry().templatesById.get(input.templateId);
   if (!template) {
-    throw new Error(`Template ${requestedTemplateId} not found.`);
+    throw new Error(`Template ${input.templateId} not found.`);
   }
 
-  const session = await updateReviewSession(config.reviewSessionsDir, input.sessionId, (current) => {
-    let cardFound = false;
-    const cards = current.cards.map((card) => {
-      if (card.id !== input.cardId) {
-        return card;
-      }
+  const session = await updateSessionCard(input.sessionId, input.cardId, (card, current) =>
+    applyTemplateMatchToCard({ card, reviewActionId: current.reviewActionId, template })
+  );
 
-      cardFound = true;
-      return applyTemplateMatchToCard({
-        card,
-        reviewActionId: current.reviewActionId,
-        template
-      });
-    });
-
-    if (!cardFound) {
-      throw new Error("Review card not found.");
-    }
-
-    return recalculateSessionDerivedState(current, cards);
-  });
-
-  await safeLogAnalytics({
-    eventType: "review_card_commented",
-    reviewActionId: session.reviewActionId,
-    original: session.original,
-    current: session.current,
-    babelDiff: session.babelDiff,
-    prepared: session.prepared,
-    metadata: {
-      sessionId: session.sessionId,
-      cardId: input.cardId,
-      templateId: requestedTemplateId,
-      matchAction: "manual_select"
-    }
+  await logSessionEvent(session, "review_card_commented", {
+    cardId: input.cardId,
+    templateId: input.templateId,
+    matchAction: "manual_select"
   });
 
   return toSessionResponse(session);
@@ -658,36 +639,11 @@ export async function clearInteractiveReviewSessionCardTemplateMatch(input: {
   sessionId: string;
   cardId: string;
 }): Promise<CreateReviewSessionResponse> {
-  const session = await updateReviewSession(config.reviewSessionsDir, input.sessionId, (current) => {
-    let cardFound = false;
-    const cards = current.cards.map((card) => {
-      if (card.id !== input.cardId) {
-        return card;
-      }
+  const session = await updateSessionCard(input.sessionId, input.cardId, clearTemplateMatchFromCard);
 
-      cardFound = true;
-      return clearTemplateMatchFromCard(card);
-    });
-
-    if (!cardFound) {
-      throw new Error("Review card not found.");
-    }
-
-    return recalculateSessionDerivedState(current, cards);
-  });
-
-  await safeLogAnalytics({
-    eventType: "review_card_commented",
-    reviewActionId: session.reviewActionId,
-    original: session.original,
-    current: session.current,
-    babelDiff: session.babelDiff,
-    prepared: session.prepared,
-    metadata: {
-      sessionId: session.sessionId,
-      cardId: input.cardId,
-      matchAction: "manual_clear"
-    }
+  await logSessionEvent(session, "review_card_commented", {
+    cardId: input.cardId,
+    matchAction: "manual_clear"
   });
 
   return toSessionResponse(session);
@@ -712,21 +668,9 @@ export async function generateInteractiveTemplateSuggestions(input: {
     proposals
   }));
 
-  await safeLogAnalytics({
-    eventType: "template_suggestions_generated",
-    reviewActionId: session.reviewActionId,
-    original: session.original,
-    current: session.current,
-    babelDiff: session.babelDiff,
-    prepared: session.prepared,
-    aiReview: {
-      proposals: session.proposals
-    },
-    metadata: {
-      sessionId: session.sessionId,
-      proposalCount: session.proposals.length
-    }
-  });
+  await logSessionEvent(session, "template_suggestions_generated", {
+    proposalCount: session.proposals.length
+  }, { proposals: session.proposals });
 
   return toSessionResponse(session);
 }
@@ -786,25 +730,12 @@ export async function decideInteractiveTemplateSuggestion(input: {
     }
   }
 
-  await safeLogAnalytics({
-    eventType:
-      input.decision === "approved"
-        ? "template_suggestion_approved"
-        : "template_suggestion_rejected",
-    reviewActionId: session.reviewActionId,
-    original: session.original,
-    current: session.current,
-    babelDiff: session.babelDiff,
-    prepared: session.prepared,
-    aiReview: {
-      proposal
-    },
-    metadata: {
-      sessionId: session.sessionId,
-      proposalId: proposal.proposalId,
-      operation: proposal.operation
-    }
-  });
+  await logSessionEvent(
+    session,
+    input.decision === "approved" ? "template_suggestion_approved" : "template_suggestion_rejected",
+    { proposalId: proposal.proposalId, operation: proposal.operation },
+    { proposal }
+  );
 
   return toSessionResponse(session);
 }
@@ -818,22 +749,12 @@ export async function finalizeInteractiveReviewSession(input: {
     throw new Error("Review session not found.");
   }
 
-  await safeLogAnalytics({
-    eventType: input.mode === "skip" ? "interactive_session_skipped" : "interactive_review_applied",
-    reviewActionId: session.reviewActionId,
-    original: session.original,
-    current: session.current,
-    babelDiff: session.babelDiff,
-    prepared: session.prepared,
-    aiReview: {
-      feedback: session.categoryFeedback,
-      proposals: session.proposals
-    },
-    metadata: {
-      sessionId: session.sessionId,
-      mode: input.mode
-    }
-  });
+  await logSessionEvent(
+    session,
+    input.mode === "skip" ? "interactive_session_skipped" : "interactive_review_applied",
+    { mode: input.mode },
+    { feedback: session.categoryFeedback, proposals: session.proposals }
+  );
 
   return {
     sessionId: session.sessionId,

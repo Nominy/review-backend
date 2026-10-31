@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createApp, MAX_JSON_REQUEST_BODY_BYTES } from "./app";
 import { clearDraftSessionsForTest } from "./apps/drafting/session-store";
-import { resetTemplateRegistryCache } from "./apps/review/template-registry";
+import { getTemplateRegistry, resetTemplateRegistryCache } from "./apps/review/template-registry";
 import { BACKEND_VERSION } from "./version";
 import { config } from "./config";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -461,6 +461,67 @@ describe("createApp", () => {
       }));
       expect({ path, status: response.status }).toEqual({ path, status: 400 });
       expect((await response.json()).error).toContain(error);
+    }
+  });
+
+  it("logs each interactive review session step with the session snapshot and its own metadata", async () => {
+    const logged = spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(join(tmpdir(), "review-session-flow-"));
+    const previous = { sessionsDir: config.reviewSessionsDir, testMode: config.openRouterTestMode, templates: process.env.TEMPLATE_REGISTRY_DIR };
+    config.reviewSessionsDir = join(directory, "sessions");
+    config.openRouterTestMode = true;
+    process.env.TEMPLATE_REGISTRY_DIR = join(directory, "templates");
+    resetTemplateRegistryCache();
+    const annotation = { id: "a1", type: "transcription", reviewActionId: "", processedRecordingId: "track", startTimeInSeconds: 0, endTimeInSeconds: 2, metadata: null };
+    const state = (actionId: string, actionLevel: number, content: string) => ({
+      actionId, actionLevel, actionDecision: "", recordings: [], lintErrors: [], capturedAt: "", annotations: [{ ...annotation, content }]
+    });
+    const app = createApp();
+    const call = async (path: string, body?: unknown) => {
+      const response = await app.handle(new Request(`http://localhost/api/review/sessions${path}`, body === undefined ? {} : {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-OpenRouter-Key": "sk-or-unit" },
+        body: JSON.stringify(body)
+      }));
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    try {
+      const created = await call("", { reviewActionId: "action-2", original: state("action-1", 1, "привет мир"), current: state("action-2", 2, "Привет, мир.") });
+      const sessionPath = `/${created.sessionId}`;
+      const card = created.cards[0];
+      const templateId = [...getTemplateRegistry().templatesById.keys()][0];
+      await call(sessionPath);
+      const matched = await call(`${sessionPath}/cards/${card.id}/template-match`, { templateId });
+      expect(matched.cards[0]).toMatchObject({ matchedTemplateId: templateId, matchSource: "manual" });
+      const cleared = await call(`${sessionPath}/cards/${card.id}/template-clear`, {});
+      expect(cleared.cards[0]).toMatchObject({ matchedTemplateId: null, matchSource: "manual_cleared" });
+      await call(`${sessionPath}/comments`, { sessionComment: "ok", cardComments: { [card.id]: "note" } });
+      await call(`${sessionPath}/finalize`, { mode: "skip" });
+
+      const events = logged.mock.calls.map(([line]) => JSON.parse(String(line)));
+      for (const event of events) {
+        expect(event).toMatchObject({ reviewActionId: "action-2", original: { actionId: "action-1" }, current: { actionId: "action-2" } });
+      }
+      expect(events.map(({ eventType, metadata }) => [eventType, metadata])).toEqual([
+        ["review_session_created", { sessionId: created.sessionId, cardCount: created.cards.length }],
+        ["review_session_opened", { sessionId: created.sessionId }],
+        ["review_card_commented", { sessionId: created.sessionId, cardId: card.id, templateId, matchAction: "manual_select" }],
+        ["review_card_commented", { sessionId: created.sessionId, cardId: card.id, matchAction: "manual_clear" }],
+        ["review_card_commented", { sessionId: created.sessionId, commentedCardIds: [card.id], hasSessionComment: true }],
+        ["interactive_session_skipped", { sessionId: created.sessionId, mode: "skip" }]
+      ]);
+      expect(events[1].aiReview).toEqual({ feedback: created.categoryFeedback, matchedTemplateIds: created.aiReview.matchedTemplateIds, classifications: created.aiReview.classifications });
+      expect(events[2].aiReview).toBeNull();
+      expect(events[5].aiReview).toEqual({ feedback: cleared.categoryFeedback, proposals: [] });
+    } finally {
+      logged.mockRestore();
+      config.reviewSessionsDir = previous.sessionsDir;
+      config.openRouterTestMode = previous.testMode;
+      if (previous.templates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
+      else process.env.TEMPLATE_REGISTRY_DIR = previous.templates;
+      resetTemplateRegistryCache();
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
