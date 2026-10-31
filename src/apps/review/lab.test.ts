@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it } from 'bun:test';
+import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
+import * as crypto from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -81,6 +82,22 @@ it('protects recent history, prompt mutation and replay with Lab authentication'
   const response = await app.handle(new Request('http://localhost/api/templates-lab/recent', { headers: { Authorization: `Basic ${btoa('lab:test')}` } }));
   expect(response.status).toBe(200);
   expect((await response.json()).items).toHaveLength(1);
+});
+it('compares Lab credentials in constant time over equal-length digests for both fields', async () => {
+  const compare = spyOn(crypto, 'timingSafeEqual');
+  try {
+    const app = createApp();
+    const status = async (credentials: string) => (await app.handle(new Request('http://localhost/api/templates-lab/recent', { headers: { Authorization: `Basic ${btoa(credentials)}` } }))).status;
+    for (const credentials of ['intruder:x', 'lab:tes', 'lab:test-and-more', 'lab', 'lab:test:extra']) {
+      compare.mockClear();
+      expect(await status(credentials)).toBe(401);
+      // The username is checked even when it is wrong, and lengths never short-circuit the comparison.
+      expect(compare).toHaveBeenCalledTimes(2);
+      for (const [left, right] of compare.mock.calls) expect((left as Buffer).length).toBe((right as Buffer).length);
+    }
+    config.templatesLabPassword = 'pass:with:colons';
+    expect(await status('lab:pass:with:colons')).toBe(200);
+  } finally { compare.mockRestore(); }
 });
 it('filters the history API by event type, including graded reviews', async () => {
   writeFileSync(config.analyticsLogPath, [entry('generated'), entry('graded', 'review_graded')].map(item => JSON.stringify(item)).join('\n'));

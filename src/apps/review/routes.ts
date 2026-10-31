@@ -2,6 +2,7 @@ import { requestApiKey, requestModel, keyUsage } from "../../shared/review-key";
 import { reviewGuidelines, CATEGORY_LABELS } from "../../shared/guidelines";
 import { gradingPolicy } from '../grading/policy';
 import { fileURLToPath } from "node:url";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { AnyElysia, InferContext } from "elysia";
 import {
   createInteractiveReviewSession,
@@ -149,6 +150,12 @@ function assertFinalizeReviewSessionBody(
   }
 }
 
+/** Compares SHA-256 digests so timing reveals neither where a credential differs nor its length. */
+function credentialMatches(supplied: string, expected: string): boolean {
+  const digest = (value: string) => createHash("sha256").update(value, "utf8").digest();
+  return timingSafeEqual(digest(supplied), digest(expected));
+}
+
 function requireTemplatesLabAccess(
   authorization: string | undefined,
   set: RouteSet
@@ -171,7 +178,10 @@ function requireTemplatesLabAccess(
     const username = separator >= 0 ? decoded.slice(0, separator) : decoded;
     const password = separator >= 0 ? decoded.slice(separator + 1) : "";
 
-    if (username === config.templatesLabUsername && password === config.templatesLabPassword) {
+    // Compare both fields unconditionally so a wrong username takes as long as a wrong password.
+    const usernameMatches = credentialMatches(username, config.templatesLabUsername);
+    const passwordMatches = credentialMatches(password, config.templatesLabPassword);
+    if (usernameMatches && passwordMatches) {
       return null;
     }
   } catch {
