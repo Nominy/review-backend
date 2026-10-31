@@ -642,62 +642,6 @@
       ) - 1;
   }
 
-  function applyPendingSuggestionToDraft(queueId) {
-    const item = (Array.isArray(state.pendingSuggestions) ? state.pendingSuggestions : []).find(
-      (entry) => entry && entry.queueId === queueId
-    );
-    if (!item || !item.proposal) {
-      throw new Error("Pending suggestion not found: " + queueId);
-    }
-
-    const proposal = item.proposal;
-    const category = proposal.category;
-    const group = state.categories.find((entry) => entry.category === category);
-    if (!group) {
-      throw new Error("Unknown category for pending suggestion: " + category);
-    }
-
-    if (proposal.operation === "create_template") {
-      let id = String(proposal.targetTemplateId || "").trim();
-      if (!id) {
-        const prefix = categoryPrefixes[category];
-        const slug = slugifyName(proposal.title || proposal.description || queueId);
-        id = prefix + "." + slug;
-      }
-      if (getTemplateById(id)) {
-        throw new Error("Draft already contains template " + id + ".");
-      }
-
-      group.templates.push({
-        id: id,
-        title: proposal.title,
-        description: proposal.description,
-        reportTexts: Array.isArray(proposal.reportTexts) ? proposal.reportTexts.slice() : [],
-        priority: getNextPriority(group),
-        enabled: true
-      });
-    } else {
-      const found = proposal.targetTemplateId ? getTemplateById(proposal.targetTemplateId) : null;
-      if (!found) {
-        throw new Error("Target template not found in draft: " + proposal.targetTemplateId);
-      }
-
-      found.template.title = proposal.title;
-      found.template.description = proposal.description;
-      found.template.reportTexts = Array.isArray(proposal.reportTexts)
-        ? proposal.reportTexts.slice()
-        : [];
-      if (proposal.operation === "disable_template") {
-        found.template.enabled = false;
-      }
-    }
-
-    sortDraftTemplates();
-    markDirty();
-    renderList();
-    setStatus("Applied pending suggestion " + queueId + " into the draft.", false);
-  }
-
   function assertNonEmpty(value, field) {
     const trimmed = String(value || "").trim();
     if (!trimmed) {
