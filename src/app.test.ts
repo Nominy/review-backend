@@ -174,6 +174,23 @@ describe("createApp", () => {
     expect(payload.error).toContain("rows must be a valid transcript row array");
   });
 
+  it("rejects malformed JSON fields in multipart drafting and broker requests as 400", async () => {
+    const app = createApp();
+    const payloadForm = new FormData();
+    payloadForm.set("payload", "{not json");
+    const metaForm = new FormData();
+    metaForm.set("payload", JSON.stringify({ openRouterApiKey: "sk-or-test", segment: { rowId: "r1", speakerKey: "s1", startSeconds: 0, endSeconds: 1 } }));
+    metaForm.set("audioTrackMeta:t1", "{not json");
+    for (const [path, body, error] of [
+      ["/api/draft/generate", payloadForm, "payload must be valid JSON"],
+      ["/api/broker/transcribe-segment", metaForm, "audioTrackMeta:t1 must be valid JSON"]
+    ] as const) {
+      const response = await app.handle(new Request(`http://localhost${path}`, { method: "POST", body }));
+      expect({ path, status: response.status }).toEqual({ path, status: 400 });
+      expect((await response.json()).error).toBe(`${error}.`);
+    }
+  });
+
   it("does not expose audio cues as a separate drafting endpoint", async () => {
     const response = await createApp().handle(
       new Request("http://localhost/api/draft/audio-cues/stream", {

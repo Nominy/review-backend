@@ -39,8 +39,17 @@ export function assertModelOptions(body: Record<string, unknown>): void {
   }
 }
 
-function parseAudioTrackMeta(value: unknown): { speakerKey?: string; trackLabel?: string } {
-  const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
+/** Multipart fields carry JSON text; malformed text is a request error ("must" maps to 400), not a crash. */
+function parseJsonField(value: string, field: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error(`${field} must be valid JSON.`);
+  }
+}
+
+function parseAudioTrackMeta(key: string, value: unknown): { speakerKey?: string; trackLabel?: string } {
+  const parsed = typeof value === "string" ? parseJsonField(value, key) : value;
   if (!isObject(parsed)) {
     return {};
   }
@@ -67,7 +76,7 @@ export async function parseRequestWithAudioTracks<T>(
     return { request: body, audioTracks: [] };
   }
 
-  const payload = typeof body.payload === "string" ? (JSON.parse(body.payload) as unknown) : body.payload;
+  const payload = typeof body.payload === "string" ? parseJsonField(body.payload, "payload") : body.payload;
   assertBody(payload);
 
   const audioTrackMetaById = new Map<string, { speakerKey?: string; trackLabel?: string }>();
@@ -77,7 +86,7 @@ export async function parseRequestWithAudioTracks<T>(
     }
     const trackId = key.split(":").slice(1).join(":");
     if (trackId) {
-      audioTrackMetaById.set(trackId, parseAudioTrackMeta(value));
+      audioTrackMetaById.set(trackId, parseAudioTrackMeta(key, value));
     }
   }
 
