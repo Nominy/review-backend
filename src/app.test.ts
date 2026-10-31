@@ -441,6 +441,29 @@ describe("createApp", () => {
     }
   });
 
+  it("reports every malformed review request body as a 400 client error", async () => {
+    const app = createApp();
+    const session = "/api/review/sessions/00000000-0000-4000-8000-000000000000";
+    const state = { actionId: "a", annotations: [], recordings: [], lintErrors: [] };
+    const cases: Array<[string, unknown, string]> = [
+      ["/api/review/generate", { reviewActionId: "r", original: state, current: state, babelDiff: 5 }, "babelDiff must be an object"],
+      ["/api/trpc/transcriptions.submitTranscriptReviewAction", { reviewActionId: "r", original: state, current: state, inputBoxes: 5 }, "inputBoxes must be an object"],
+      [`${session}/comments`, { sessionComment: 5 }, "sessionComment must be a string"],
+      [`${session}/cards/card-1/template-match`, { templateId: " " }, "templateId must be a non-empty string"],
+      [`${session}/template-suggestions/proposal-1/decision`, { decision: "maybe" }, "decision must be either approved or rejected"],
+      [`${session}/finalize`, { mode: "later" }, "mode must be skip or apply"]
+    ];
+    for (const [path, body, error] of cases) {
+      const response = await app.handle(new Request(`http://localhost${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-OpenRouter-Key": "sk-or-unit" },
+        body: JSON.stringify(body)
+      }));
+      expect({ path, status: response.status }).toEqual({ path, status: 400 });
+      expect((await response.json()).error).toContain(error);
+    }
+  });
+
   it("caps JSON bodies outside drafting so oversized payloads never reach the analytics log", async () => {
     const logged = spyOn(console, "log").mockImplementation(() => {});
     const directory = mkdtempSync(join(tmpdir(), "review-body-limit-"));

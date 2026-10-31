@@ -3,7 +3,7 @@ import { reviewGuidelines, CATEGORY_LABELS } from "../../shared/guidelines";
 import { gradingPolicy } from '../grading/policy';
 import { fileURLToPath } from "node:url";
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { AnyElysia, InferContext } from "elysia";
+import type { AnyElysia } from "elysia";
 import {
   createInteractiveReviewSession,
   clearInteractiveReviewSessionCardTemplateMatch,
@@ -26,6 +26,7 @@ import { listTemplatesLabData, saveTemplatesLabDraft } from "./template-admin";
 import type { BabelDiffPayload, NormalizedState } from "./types";
 import {
   type RouteSet,
+  badRequest,
   getErrorMessage,
   getErrorStatus,
   isObject
@@ -74,15 +75,15 @@ const TEMPLATES_LAB_FILES: Record<string, string> = {
 };
 
 function assertPrepareBody(body: unknown): asserts body is PrepareBody {
-  if (!isObject(body)) throw new Error("Body must be an object.");
+  if (!isObject(body)) throw badRequest("Body must be an object.");
   if (typeof body.reviewActionId !== "string" || !body.reviewActionId.trim()) {
-    throw new Error("reviewActionId is required.");
+    throw badRequest("reviewActionId is required.");
   }
   if (!isObject(body.original) || !isObject(body.current)) {
-    throw new Error("original and current are required.");
+    throw badRequest("original and current are required.");
   }
   if (body.babelDiff !== undefined && body.babelDiff !== null && !isObject(body.babelDiff)) {
-    throw new Error("babelDiff must be an object when provided.");
+    throw badRequest("babelDiff must be an object when provided.");
   }
 }
 
@@ -92,31 +93,31 @@ function assertSubmitTranscriptReviewActionBody(
   assertPrepareBody(body);
   const candidate = body as SubmitTranscriptReviewActionBody;
   if (candidate.inputBoxes !== undefined && !isObject(candidate.inputBoxes)) {
-    throw new Error("inputBoxes must be an object when provided.");
+    throw badRequest("inputBoxes must be an object when provided.");
   }
   if (candidate.metadata !== undefined && !isObject(candidate.metadata)) {
-    throw new Error("metadata must be an object when provided.");
+    throw badRequest("metadata must be an object when provided.");
   }
 }
 
 function assertTemplatesLabSaveBody(body: unknown): asserts body is TemplatesLabSaveBody {
   if (!isObject(body)) {
-    throw new Error("Body must be an object.");
+    throw badRequest("Body must be an object.");
   }
   if (!Array.isArray(body.categories)) {
-    throw new Error("categories is required.");
+    throw badRequest("categories is required.");
   }
 }
 
 function assertReviewSessionCommentsBody(body: unknown): asserts body is ReviewSessionCommentsBody {
   if (!isObject(body)) {
-    throw new Error("Body must be an object.");
+    throw badRequest("Body must be an object.");
   }
   if (body.cardComments !== undefined && !isObject(body.cardComments)) {
-    throw new Error("cardComments must be an object when provided.");
+    throw badRequest("cardComments must be an object when provided.");
   }
   if (body.sessionComment !== undefined && typeof body.sessionComment !== "string") {
-    throw new Error("sessionComment must be a string when provided.");
+    throw badRequest("sessionComment must be a string when provided.");
   }
 }
 
@@ -124,10 +125,10 @@ function assertReviewSessionTemplateMatchBody(
   body: unknown
 ): asserts body is ReviewSessionTemplateMatchBody {
   if (!isObject(body)) {
-    throw new Error("Body must be an object.");
+    throw badRequest("Body must be an object.");
   }
   if (typeof body.templateId !== "string" || !body.templateId.trim()) {
-    throw new Error("templateId must be a non-empty string.");
+    throw badRequest("templateId must be a non-empty string.");
   }
 }
 
@@ -135,7 +136,7 @@ function assertTemplateSuggestionDecisionBody(
   body: unknown
 ): asserts body is TemplateSuggestionDecisionBody {
   if (!isObject(body) || (body.decision !== "approved" && body.decision !== "rejected")) {
-    throw new Error("decision must be either approved or rejected.");
+    throw badRequest("decision must be either approved or rejected.");
   }
 }
 
@@ -143,11 +144,21 @@ function assertFinalizeReviewSessionBody(
   body: unknown
 ): asserts body is FinalizeReviewSessionBody {
   if (!isObject(body)) {
-    throw new Error("Body must be an object.");
+    throw badRequest("Body must be an object.");
   }
   if (body.mode !== undefined && body.mode !== "skip" && body.mode !== "apply") {
-    throw new Error("mode must be skip or apply when provided.");
+    throw badRequest("mode must be skip or apply when provided.");
   }
+}
+
+/** Missing inputs outside body validation (such as the OpenRouter key) say "required". */
+function prepareRouteStatus(error: unknown): number {
+  return getErrorStatus(error, getErrorMessage(error).includes("required") ? 400 : 500);
+}
+
+/** Session routes report unknown sessions, cards, templates and proposals as 404. */
+function sessionRouteStatus(error: unknown): number {
+  return getErrorMessage(error).includes("not found") ? 404 : getErrorStatus(error, 500);
 }
 
 /** Compares SHA-256 digests so timing reveals neither where a credential differs nor its length. */
@@ -191,25 +202,6 @@ function requireTemplatesLabAccess(
   set.status = 401;
   set.headers = { ...(set.headers || {}), "WWW-Authenticate": 'Basic realm="Templates Lab"' };
   return { error: "Unauthorized" };
-}
-
-async function submitTranscriptReviewAction({ body, set }: InferContext<AnyElysia>) {
-  try {
-    assertSubmitTranscriptReviewActionBody(body);
-    return await submitTranscriptReviewActionAnalytics({
-      reviewActionId: body.reviewActionId,
-      original: body.original,
-      current: body.current,
-      babelDiff: body.babelDiff ?? null,
-      inputBoxes: body.inputBoxes,
-      aiReview: body.aiReview,
-      metadata: body.metadata
-    });
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    set.status = msg.includes("required") || msg.includes("Body") ? 400 : 500;
-    return { error: msg };
-  }
 }
 
 export function registerReviewRoutes(app: AnyElysia): AnyElysia {
@@ -272,44 +264,32 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
     try { return await keyUsage(headers['x-openrouter-key']); }
     catch (error) { set.status = 400; return { error: getErrorMessage(error) }; }
   });
+  for (const [path, run] of [
+    ["/api/review/generate", generateFeedback],
+    ["/api/review/sessions", createInteractiveReviewSession]
+  ] as const) {
+    app.post(path, async ({ body, headers, set }) => {
+      try {
+        assertPrepareBody(body);
+        return await run({
+          reviewActionId: body.reviewActionId,
+          original: body.original,
+          current: body.current,
+          babelDiff: body.babelDiff ?? null
+        }, requestApiKey(headers), requestModel(headers));
+      } catch (error) {
+        set.status = prepareRouteStatus(error);
+        return { error: getErrorMessage(error) };
+      }
+    });
+  }
   app
-    .post("/api/review/generate", async ({ body, headers, set }) => {
-      try {
-        assertPrepareBody(body);
-        return await generateFeedback({
-          reviewActionId: body.reviewActionId,
-          original: body.original,
-          current: body.current,
-          babelDiff: body.babelDiff ?? null
-        }, requestApiKey(headers), requestModel(headers));
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        set.status = msg.includes("required") || msg.includes("Body") ? 400 : 500;
-        return { error: msg };
-      }
-    })
-    .post("/api/review/sessions", async ({ body, headers, set }) => {
-      try {
-        assertPrepareBody(body);
-        return await createInteractiveReviewSession({
-          reviewActionId: body.reviewActionId,
-          original: body.original,
-          current: body.current,
-          babelDiff: body.babelDiff ?? null
-        }, requestApiKey(headers), requestModel(headers));
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        set.status = msg.includes("required") || msg.includes("Body") ? 400 : 500;
-        return { error: msg };
-      }
-    })
     .get("/api/review/sessions/:sessionId", async ({ params, set }) => {
       try {
         return await getInteractiveReviewSession(params.sessionId);
       } catch (error) {
-        const message = getErrorMessage(error);
-        set.status = message.includes("not found") ? 404 : 500;
-        return { error: message };
+        set.status = sessionRouteStatus(error);
+        return { error: getErrorMessage(error) };
       }
     })
     .get("/api/review/templates/search", ({ query, set }) => {
@@ -319,9 +299,8 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           Number(query.limit)
         );
       } catch (error) {
-        const message = getErrorMessage(error);
         set.status = getErrorStatus(error, 500);
-        return { error: message };
+        return { error: getErrorMessage(error) };
       }
     })
     .post("/api/review/sessions/:sessionId/comments", async ({ params, body, set }) => {
@@ -333,11 +312,8 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           sessionComment: body.sessionComment
         });
       } catch (error) {
-        const message = getErrorMessage(error);
-        set.status = message.includes("not found")
-          ? 404
-          : getErrorStatus(error, message.includes("Body") ? 400 : 500);
-        return { error: message };
+        set.status = sessionRouteStatus(error);
+        return { error: getErrorMessage(error) };
       }
     })
     .post("/api/review/sessions/:sessionId/cards/:cardId/template-match", async ({ params, body, set }) => {
@@ -349,11 +325,8 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           templateId: body.templateId.trim()
         });
       } catch (error) {
-        const message = getErrorMessage(error);
-        set.status = message.includes("not found")
-          ? 404
-          : getErrorStatus(error, message.includes("Body") ? 400 : 500);
-        return { error: message };
+        set.status = sessionRouteStatus(error);
+        return { error: getErrorMessage(error) };
       }
     })
     .post("/api/review/sessions/:sessionId/cards/:cardId/template-clear", async ({ params, set }) => {
@@ -363,9 +336,8 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           cardId: params.cardId
         });
       } catch (error) {
-        const message = getErrorMessage(error);
-        set.status = message.includes("not found") ? 404 : getErrorStatus(error, 500);
-        return { error: message };
+        set.status = sessionRouteStatus(error);
+        return { error: getErrorMessage(error) };
       }
     })
     .post("/api/review/sessions/:sessionId/template-suggestions", async ({ params, headers, set }) => {
@@ -374,9 +346,8 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           sessionId: params.sessionId
         }, requestApiKey(headers));
       } catch (error) {
-        const message = getErrorMessage(error);
-        set.status = message.includes("not found") ? 404 : getErrorStatus(error, 500);
-        return { error: message };
+        set.status = sessionRouteStatus(error);
+        return { error: getErrorMessage(error) };
       }
     })
     .post(
@@ -390,9 +361,8 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
             decision: body.decision
           });
         } catch (error) {
-          const message = getErrorMessage(error);
-          set.status = message.includes("not found") ? 404 : getErrorStatus(error, 500);
-          return { error: message };
+          set.status = sessionRouteStatus(error);
+          return { error: getErrorMessage(error) };
         }
       }
     )
@@ -404,9 +374,8 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           mode: body.mode === "skip" ? "skip" : "apply"
         });
       } catch (error) {
-        const message = getErrorMessage(error);
-        set.status = message.includes("not found") ? 404 : getErrorStatus(error, 500);
-        return { error: message };
+        set.status = sessionRouteStatus(error);
+        return { error: getErrorMessage(error) };
       }
     })
     .get("/api/review-history", async ({ headers, query, set }) => {
@@ -467,16 +436,27 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           categories: body.categories as Parameters<typeof saveTemplatesLabDraft>[0]["categories"]
         });
       } catch (error) {
-        set.status = getErrorStatus(
-          error,
-          getErrorMessage(error).includes("required") || getErrorMessage(error).includes("Body")
-            ? 400
-            : 500
-        );
+        set.status = prepareRouteStatus(error);
         return { error: getErrorMessage(error) };
       }
     })
-    .post("/api/trpc/transcriptions.submitTranscriptReviewAction", submitTranscriptReviewAction);
+    .post("/api/trpc/transcriptions.submitTranscriptReviewAction", async ({ body, set }) => {
+      try {
+        assertSubmitTranscriptReviewActionBody(body);
+        return await submitTranscriptReviewActionAnalytics({
+          reviewActionId: body.reviewActionId,
+          original: body.original,
+          current: body.current,
+          babelDiff: body.babelDiff ?? null,
+          inputBoxes: body.inputBoxes,
+          aiReview: body.aiReview,
+          metadata: body.metadata
+        });
+      } catch (error) {
+        set.status = prepareRouteStatus(error);
+        return { error: getErrorMessage(error) };
+      }
+    });
 
   return app;
 }
