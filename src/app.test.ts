@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { createApp } from "./app";
 import { clearDraftSessionsForTest } from "./apps/drafting/session-store";
 import { BACKEND_VERSION } from "./version";
+import { config } from "./config";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const originalFetch = globalThis.fetch;
 const originalDraftStreamKeepaliveMs = process.env.DRAFT_STREAM_KEEPALIVE_MS;
@@ -411,5 +415,28 @@ describe("createApp", () => {
     expect(response.headers.get("content-type")).toContain("text/html");
     expect(html).toContain("Babel Gold Drafting");
     expect(html).toContain("https://reviewgen.ovh/gold-drafting-privacy");
+  });
+
+  it("does not resolve review session IDs outside the session directory", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "review-sessions-"));
+    const previousDirectory = config.reviewSessionsDir;
+    config.reviewSessionsDir = join(directory, "sessions");
+    writeFileSync(join(directory, "outside.json"), JSON.stringify({ sessionId: "outside", reviewActionId: "leak" }));
+    try {
+      const app = createApp();
+      const read = await app.handle(new Request("http://localhost/api/review/sessions/..%2Foutside"));
+      const write = await app.handle(new Request("http://localhost/api/review/sessions/..%2Foutside/comments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionComment: "overwrite" })
+      }));
+
+      expect(read.status).toBe(404);
+      expect(write.status).toBe(404);
+      expect(readFileSync(join(directory, "outside.json"), "utf8")).not.toContain("overwrite");
+    } finally {
+      config.reviewSessionsDir = previousDirectory;
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

@@ -42,7 +42,13 @@ function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function sessionPath(directory: string, sessionId: string): string {
+  // Session IDs arrive from URL parameters; only generated UUIDs may name files.
+  if (!SESSION_ID.test(sessionId)) {
+    throw new Error("Review session not found.");
+  }
   return resolve(directory, `${sessionId}.json`);
 }
 
