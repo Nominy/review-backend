@@ -13,6 +13,7 @@ import { renderFeedbackFromTemplateMatches } from './template-renderer';
 import { extractChanges } from './change-extractor';
 import type { NormalizedState } from './types';
 import { composeReviewSystemPrompt } from "../../shared/guidelines";
+import { badRequest } from "../../shared/http";
 
 export function labPromptSettings() {
   const empty: NormalizedState = { actionId: '', actionLevel: 1, actionDecision: '', annotations: [], recordings: [], lintErrors: [], capturedAt: '' };
@@ -25,7 +26,7 @@ export async function replayLabTask(body: unknown, apiKey = '', model = config.r
   const input = body as { historyId?: string; kind?: string; systemPrompt?: string; categories?: unknown[]; previewOnly?: boolean };
   if (!input || !['classifier', 'grader'].includes(input.kind || '') || typeof input.historyId !== 'string'
     || typeof input.systemPrompt !== 'string' || !input.systemPrompt.trim() || input.systemPrompt.length > 40000) {
-    throw Object.assign(new Error('A history ID, prompt kind and nonempty system prompt (up to 40000 characters) are required.'), { statusCode: 400 });
+    throw badRequest('A history ID, prompt kind and nonempty system prompt (up to 40000 characters) are required.');
   }
   const task = await getLabTask(input.historyId);
   if (input.kind === 'grader') {
@@ -34,7 +35,7 @@ export async function replayLabTask(body: unknown, apiKey = '', model = config.r
     if (input.previewOnly) return { prompts: { ...prompts, systemPrompt: composeReviewSystemPrompt(input.systemPrompt) }, model };
     return generateGrades(task, undefined, input.systemPrompt, apiKey, model);
   }
-  if (!Array.isArray(input.categories) || input.categories.length !== 5) throw Object.assign(new Error('All five template categories are required.'), { statusCode: 400 });
+  if (!Array.isArray(input.categories) || input.categories.length !== 5) throw badRequest('All five template categories are required.');
   const files = input.categories.map((value, index) => {
     const category = value as Record<string, unknown>;
     return validateTemplateRegistryFileData(`draft-${index}`, { ...category, version: category.fileVersion });
