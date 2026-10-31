@@ -250,13 +250,13 @@ function cloneTemplateFiles(): TemplateFileWithMeta[] {
 }
 
 function findTemplateById(
-  files: TemplateFileWithMeta[],
+  groups: Array<{ templates: TemplateDefinition[] }>,
   templateId: string
-): { file: TemplateFileWithMeta; template: TemplateDefinition } | null {
-  for (const file of files) {
-    const template = file.templates.find((item) => item.id === templateId);
+): TemplateDefinition | null {
+  for (const group of groups) {
+    const template = group.templates.find((item) => item.id === templateId);
     if (template) {
-      return { file, template };
+      return template;
     }
   }
   return null;
@@ -302,17 +302,13 @@ function haveSameReportTexts(left: unknown, right: unknown): boolean {
   return normalizedLeft.every((value, index) => value === normalizedRight[index]);
 }
 
-function findTemplateInCategories(
-  categories: Array<{ category: CategoryName; templates: TemplateDefinition[] }>,
-  templateId: string
-): TemplateDefinition | null {
-  for (const group of categories) {
-    const found = group.templates.find((template) => template.id === templateId);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
+/** Whether the template already carries the proposal's title, description and report texts. */
+function hasProposalContent(template: TemplateDefinition, proposal: PendingTemplateProposalQueueItem["proposal"]): boolean {
+  return (
+    normalizeProposalText(template.title) === normalizeProposalText(proposal.title) &&
+    normalizeProposalText(template.description) === normalizeProposalText(proposal.description) &&
+    haveSameReportTexts(template.reportTexts, proposal.reportTexts)
+  );
 }
 
 function isPendingSuggestionPersisted(
@@ -321,35 +317,16 @@ function isPendingSuggestionPersisted(
 ): boolean {
   const proposal = item.proposal;
   if (proposal.operation === "create_template") {
-    const templateId = buildPendingDraftTemplateId(item, proposal.category);
-    const found = findTemplateInCategories(categories, templateId);
-    return !!(
-      found &&
-      found.enabled &&
-      normalizeProposalText(found.title) === normalizeProposalText(proposal.title) &&
-      normalizeProposalText(found.description) === normalizeProposalText(proposal.description) &&
-      haveSameReportTexts(found.reportTexts, proposal.reportTexts)
-    );
+    const found = findTemplateById(categories, buildPendingDraftTemplateId(item, proposal.category));
+    return !!found && found.enabled && hasProposalContent(found, proposal);
   }
 
   const targetTemplateId = normalizeProposalText(proposal.targetTemplateId);
-  if (!targetTemplateId) {
-    return false;
-  }
-  const found = findTemplateInCategories(categories, targetTemplateId);
+  const found = targetTemplateId ? findTemplateById(categories, targetTemplateId) : null;
   if (!found) {
     return false;
   }
-
-  if (proposal.operation === "disable_template") {
-    return found.enabled === false;
-  }
-
-  return (
-    normalizeProposalText(found.title) === normalizeProposalText(proposal.title) &&
-    normalizeProposalText(found.description) === normalizeProposalText(proposal.description) &&
-    haveSameReportTexts(found.reportTexts, proposal.reportTexts)
-  );
+  return proposal.operation === "disable_template" ? found.enabled === false : hasProposalContent(found, proposal);
 }
 
 export function findPersistedPendingSuggestionQueueIds(
@@ -367,9 +344,7 @@ function applyPendingSuggestionToDraftFiles(
 ): void {
   const proposal = item.proposal;
   const category = proposal.category;
-  const reportTexts = Array.isArray(proposal.reportTexts)
-    ? proposal.reportTexts.map((text) => String(text || "").trim()).filter(Boolean)
-    : [];
+  const reportTexts = normalizeProposalReportTexts(proposal.reportTexts);
 
   if (proposal.operation === "create_template") {
     const file = findFileByCategory(files, category);
@@ -402,13 +377,13 @@ function applyPendingSuggestionToDraftFiles(
     return;
   }
 
-  found.template.title = proposal.title || found.template.title;
-  found.template.description = proposal.description || found.template.description;
+  found.title = proposal.title || found.title;
+  found.description = proposal.description || found.description;
   if (reportTexts.length) {
-    found.template.reportTexts = reportTexts;
+    found.reportTexts = reportTexts;
   }
   if (proposal.operation === "disable_template") {
-    found.template.enabled = false;
+    found.enabled = false;
   }
 }
 
@@ -452,9 +427,9 @@ export async function listTemplatesLabData(): Promise<{
       .map((file) => ({
         category: file.category,
         fileVersion: file.version,
-          defaultText: file.defaultText,
-          templates: [...file.templates].sort(sortTemplates)
-        })),
+        defaultText: file.defaultText,
+        templates: [...file.templates].sort(sortTemplates)
+      })),
     pendingSuggestions
   };
 }
