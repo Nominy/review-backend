@@ -31,14 +31,6 @@ const TEMPLATE_DIR = fileURLToPath(new URL("../../../templates/", import.meta.ur
 const templateDirectory = () => process.env.TEMPLATE_REGISTRY_DIR || TEMPLATE_DIR;
 const DEFAULT_TEMPLATE_DIR = fileURLToPath(new URL("./default-templates/", import.meta.url));
 
-const CATEGORY_FILE_NAMES: Record<CategoryName, string> = {
-  "Word Accuracy": "word-accuracy.json",
-  "Timestamp Accuracy": "timestamp-accuracy.json",
-  "Punctuation & Formatting": "punctuation-formatting.json",
-  "Tags & Emphasis": "tags-emphasis.json",
-  Segmentation: "segmentation.json"
-};
-
 let cachedRegistry: LoadedTemplateRegistry | null = null;
 
 function createCategoryRecord<T>(factory: () => T): Record<CategoryName, T> {

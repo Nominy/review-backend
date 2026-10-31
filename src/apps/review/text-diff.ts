@@ -211,35 +211,6 @@ function buildInlineGroup(
   ].join(""));
 }
 
-function collectContextTokens(
-  edits: WordEdit[],
-  editIdx: number,
-  direction: "before" | "after",
-  maxWords: number
-): string[] {
-  const words: string[] = [];
-
-  if (direction === "before") {
-    for (let i = editIdx - 1; i >= 0 && words.length < maxWords; i--) {
-      if (edits[i].op !== "equal") continue;
-      const tokens = toTokens(edits[i].text);
-      for (let j = tokens.length - 1; j >= 0 && words.length < maxWords; j--) {
-        words.unshift(tokens[j]);
-      }
-    }
-  } else {
-    for (let i = editIdx + 1; i < edits.length && words.length < maxWords; i++) {
-      if (edits[i].op !== "equal") continue;
-      const tokens = toTokens(edits[i].text);
-      for (let j = 0; j < tokens.length && words.length < maxWords; j++) {
-        words.push(tokens[j]);
-      }
-    }
-  }
-
-  return words;
-}
-
 function collectContextText(
   edits: WordEdit[],
   editIdx: number,
