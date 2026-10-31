@@ -1,4 +1,5 @@
 import { config } from '../config';
+import { badRequest } from './http';
 import { resolveReviewDecisionModel } from './openrouter-decisions';
 
 /** Review classification/grading use the requested decision-model ID, or the configured default. */
@@ -8,13 +9,13 @@ export function requestModel(headers: Record<string, string | undefined>): strin
   try {
     return resolveReviewDecisionModel(supplied);
   } catch {
-    throw Object.assign(new Error('A valid OpenRouter decision model ID is required (for example cloudflare/clef-omni).'), { statusCode: 400 });
+    throw badRequest('A valid OpenRouter decision model ID is required (for example cloudflare/clef-omni).');
   }
 }
 
 export function requestApiKey(headers: Record<string, string | undefined>): string {
   const supplied = headers['x-openrouter-key'];
-  if (!supplied?.trim() || supplied.length > 512) throw new Error('An OpenRouter key is required.');
+  if (!supplied?.trim() || supplied.length > 512) throw badRequest('An OpenRouter key is required.');
   return supplied.trim();
 }
 

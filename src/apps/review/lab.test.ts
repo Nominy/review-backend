@@ -190,7 +190,8 @@ it('blocks every unkeyed model route even when a server key exists, while allowi
       const response = await app.handle(new Request('http://localhost' + path, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Basic ${btoa('lab:test')}` }, body: JSON.stringify(pair)
       }));
-      expect(response.status).toBeGreaterThanOrEqual(400);
+      // A missing key is the caller's error, never a server or upstream failure.
+      expect({ path, status: response.status }).toEqual({ path, status: 400 });
       expect((await response.json()).error).toContain('OpenRouter key is required');
     }
     const categories = (await listTemplatesLabData()).categories;
