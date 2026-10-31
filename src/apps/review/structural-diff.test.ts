@@ -250,4 +250,16 @@ describe("computeReviewMetrics structural diff integration", () => {
     });
     expect(changes[0]?.description).toContain("[фон-другое-тихо]");
   });
+
+  test("keeps punctuation and capitalization edits that touch every word of a segment", () => {
+    const computed = computeReviewMetrics(
+      state("original", [annotation("a", 0, 2, "привет мир")]),
+      state("current", [annotation("a", 0, 2, "Привет, мир.")]),
+      "review-action",
+    );
+
+    expect(extractChanges(computed.promptPacket)).toMatchObject([
+      { type: "TEXT CHANGE", evidenceDetail: { kind: "text-diff", before: "привет мир", after: "Привет, мир." } },
+    ]);
+  });
 });

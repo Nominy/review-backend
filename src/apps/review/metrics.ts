@@ -36,10 +36,12 @@ function stripTags(text: string): string {
   return String(text || "").replace(/<[^>]+>|\[[^\]]+\]|\{[^}]+\}/g, " ");
 }
 
+/** Lowercased words without punctuation, so a punctuation or capitalization edit keeps its overlap. */
 function tokenize(text: string): string[] {
   return normalizeWhitespace(text)
     .toLowerCase()
     .split(/\s+/)
+    .map((token) => token.replace(/[^\p{L}\p{N}]/gu, ""))
     .filter(Boolean);
 }
 
