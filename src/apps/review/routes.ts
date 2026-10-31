@@ -18,6 +18,7 @@ import {
 import { searchTemplates } from "./template-search";
 import { config } from "../../config";
 import { getLabTask, listLabTasks, setLabTaskPin } from "./lab-pins";
+import { listReviewHistory, toEventType } from "./history";
 import { labPromptSettings, replayLabTask } from "./lab-service";
 import { savePromptSettings, validatePromptSettings } from "../../shared/prompt-settings";
 import { listTemplatesLabData, saveTemplatesLabDraft } from "./template-admin";
@@ -396,6 +397,25 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
         const message = getErrorMessage(error);
         set.status = message.includes("not found") ? 404 : getErrorStatus(error, 500);
         return { error: message };
+      }
+    })
+    .get("/api/review-history", async ({ headers, query, set }) => {
+      const blocked = requireTemplatesLabAccess(headers.authorization, set);
+      if (blocked) {
+        return blocked;
+      }
+
+      try {
+        return await listReviewHistory({
+          logPath: config.analyticsLogPath,
+          limit: Number(query.limit),
+          reviewActionId: typeof query.reviewActionId === "string" ? query.reviewActionId : "",
+          eventType: toEventType(query.eventType) || "",
+          query: typeof query.query === "string" ? query.query : ""
+        });
+      } catch (error) {
+        set.status = getErrorStatus(error, 500);
+        return { error: getErrorMessage(error) };
       }
     })
     .get("/api/review-history/:historyId", async ({ headers, params, set }) => {

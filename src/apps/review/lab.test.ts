@@ -35,7 +35,7 @@ afterEach(() => { if (previousPins === undefined) delete process.env.LAB_PINS_PA
 it('finds the three latest distinct checked tasks beyond repeated session events', async () => {
   const entries = [entry('older'), entry('third'), entry('second'), ...Array.from({ length: 230 }, () => entry('latest', 'review_graded')), entry('ignored', 'review_session_opened')];
   writeFileSync(config.analyticsLogPath, entries.map(item => JSON.stringify(item)).join('\n'));
-  const result = await listReviewHistory({ logPath: config.analyticsLogPath, limit: 3 });
+  const result = await listReviewHistory({ logPath: config.analyticsLogPath, limit: 3, checkedOnly: true, distinctTasks: true });
   expect(result.items.map(item => item.reviewActionId)).toEqual(['latest', 'second', 'third']);
 });
 it('saves prompts atomically and rejects stale revisions and invalid prompts', () => {
@@ -75,12 +75,18 @@ it('protects recent history, prompt mutation and replay with Lab authentication'
     const response = await app.handle(new Request(`http://localhost/api/templates-lab/${path}`, { method }));
     expect(response.status).toBe(401);
   }
-  for (const asset of ['workspace.js', 'layout.js']) {
-    expect((await app.handle(new Request(`http://localhost/templates-lab/${asset}`))).status).toBe(401);
+  for (const path of ['/templates-lab', '/templates-lab/workspace.js', '/templates-lab/layout.js', '/api/review-history']) {
+    expect((await app.handle(new Request(`http://localhost${path}`))).status).toBe(401);
   }
   const response = await app.handle(new Request('http://localhost/api/templates-lab/recent', { headers: { Authorization: `Basic ${btoa('lab:test')}` } }));
   expect(response.status).toBe(200);
   expect((await response.json()).items).toHaveLength(1);
+});
+it('filters the history API by event type, including graded reviews', async () => {
+  writeFileSync(config.analyticsLogPath, [entry('generated'), entry('graded', 'review_graded')].map(item => JSON.stringify(item)).join('\n'));
+  const response = await createApp().handle(new Request('http://localhost/api/review-history?eventType=review_graded', { headers: { Authorization: `Basic ${btoa('lab:test')}` } }));
+  expect(response.status).toBe(200);
+  expect((await response.json()).items.map((item: { reviewActionId: string }) => item.reviewActionId)).toEqual(['graded']);
 });
 
 it('exposes the same grading policy and Russian source rules used in both prompts', async () => {

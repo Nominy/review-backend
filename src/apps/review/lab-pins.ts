@@ -32,6 +32,6 @@ export async function setLabTaskPin(input: { pinned: boolean; historyId?: string
 }
 export async function listLabTasks() {
   const pins = readLabPins();
-  const recent = await listReviewHistory({ logPath: config.analyticsLogPath, limit: 10, excludeActionIds: pins.map(pin => pin.task.reviewActionId) });
+  const recent = await listReviewHistory({ logPath: config.analyticsLogPath, limit: 10, checkedOnly: true, distinctTasks: true, excludeActionIds: pins.map(pin => pin.task.reviewActionId) });
   return { ...recent, pinned: pins.map(({ task, pinnedAt }) => ({ historyId: task.historyId, reviewActionId: task.reviewActionId, loggedAt: task.loggedAt, eventType: task.eventType, originalSegments: task.original.annotations.length, currentSegments: task.current.annotations.length, pinnedAt })) };
 }
