@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { isObject } from "../../shared/http";
+import { createWriteLock, isMissingFileError } from "../../shared/file-store";
 import type {
   BabelDiffPayload,
   ChangeEvidence,
@@ -31,16 +32,7 @@ type CreateSessionInput = {
   classifications: ReviewClassification[];
 };
 
-let writeQueue: Promise<unknown> = Promise.resolve();
-
-function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = writeQueue.then(fn, fn);
-  writeQueue = next.then(
-    () => undefined,
-    () => undefined
-  );
-  return next;
-}
+const withWriteLock = createWriteLock();
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -275,12 +267,7 @@ export async function getReviewSession(
     const raw = await readFile(sessionPath(directory, sessionId), "utf8");
     return parseSession(JSON.parse(raw) as unknown);
   } catch (error) {
-    if (
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      (error as { code?: unknown }).code === "ENOENT"
-    ) {
+    if (isMissingFileError(error)) {
       return null;
     }
     throw error;

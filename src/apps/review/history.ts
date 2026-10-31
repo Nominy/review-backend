@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { buildPreparedPayload } from "./service";
 import type { AnalyticsEventType, BabelDiffPayload, NormalizedState } from "./types";
 import { isObject } from "../../shared/http";
+import { isMissingFileError } from "../../shared/file-store";
 import { extractChanges } from './change-extractor';
 import { archiveTextDiff } from './archive-diff';
 
@@ -162,12 +163,7 @@ async function readHistoryLines(logPath: string): Promise<string[]> {
     const content = await readFile(resolved, "utf8");
     return content.split(/\r?\n/);
   } catch (error) {
-    if (
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      (error as { code?: unknown }).code === "ENOENT"
-    ) {
+    if (isMissingFileError(error)) {
       return [];
     }
     throw error;

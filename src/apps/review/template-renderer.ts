@@ -1,15 +1,8 @@
 import { CATEGORIES } from "./rules";
-import { getTemplateRegistry, type LoadedTemplateRegistry } from "./template-registry";
+import { getTemplateRegistry, sortTemplates, type LoadedTemplateRegistry } from "./template-registry";
 import type { CategoryName, FeedbackItem, ReviewTemplate } from "./types";
 
-function sortTemplates(left: ReviewTemplate, right: ReviewTemplate): number {
-  if (left.priority !== right.priority) {
-    return right.priority - left.priority;
-  }
-  return left.id.localeCompare(right.id);
-}
-
-function clipNote(note: string, maxLen = 500): string {
+export function clipNote(note: string, maxLen = 500): string {
   const clean = note.trim();
   if (clean.length <= maxLen) {
     return clean;

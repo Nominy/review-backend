@@ -8,6 +8,7 @@ import type {
   ReviewTemplate,
   TemplatePromptCatalog,
   TemplatePromptEntry,
+  TemplateDefinition,
   TemplateRegistryFile
 } from "./types";
 
@@ -172,7 +173,8 @@ function toPromptEntry(template: ReviewTemplate): TemplatePromptEntry {
   };
 }
 
-function sortTemplates(left: ReviewTemplate, right: ReviewTemplate): number {
+/** Highest priority first, then by id. */
+export function sortTemplates(left: TemplateDefinition, right: TemplateDefinition): number {
   if (left.priority !== right.priority) {
     return right.priority - left.priority;
   }

@@ -4,10 +4,12 @@ import {
   getTemplateRegistry,
   readTemplateRegistryFiles,
   resetTemplateRegistryCache,
+  sortTemplates,
   validateTemplateId,
   validateTemplateRegistryFileData
 } from "./template-registry";
 import { config } from "../../config";
+import { createWriteLock } from "../../shared/file-store";
 import {
   listPendingTemplateProposals,
   removePendingTemplateProposals
@@ -75,16 +77,7 @@ const CYRILLIC_TO_LATIN: Record<string, string> = {
   я: "ya"
 };
 
-let writeQueue: Promise<unknown> = Promise.resolve();
-
-function withWriteLock<T>(fn: () => T | Promise<T>): Promise<T> {
-  const next = writeQueue.then(fn, fn);
-  writeQueue = next.then(
-    () => undefined,
-    () => undefined
-  );
-  return next;
-}
+const withWriteLock = createWriteLock();
 
 function withStatusCode(error: unknown, statusCode: number): Error & { statusCode: number } {
   const normalized = error instanceof Error ? error : new Error(String(error));
@@ -120,16 +113,6 @@ function assertPositiveInteger(value: unknown, field: string): number {
     throw new Error(`${field} must be a positive integer.`);
   }
   return parsed;
-}
-
-function sortTemplates(
-  left: TemplateDefinition & { category?: CategoryName },
-  right: TemplateDefinition & { category?: CategoryName }
-): number {
-  if (left.priority !== right.priority) {
-    return right.priority - left.priority;
-  }
-  return left.id.localeCompare(right.id);
 }
 
 function normalizeTemplateFiles(files: TemplateFileWithMeta[]): TemplateFileWithMeta[] {

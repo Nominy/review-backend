@@ -29,7 +29,7 @@ type ReviewAnalyticsLogEntry = {
   metadata: Record<string, unknown>;
 };
 
-function stateToText(state: NormalizedState): string {
+export function stateToText(state: NormalizedState): string {
   if (!Array.isArray(state.annotations) || state.annotations.length === 0) {
     return "";
   }

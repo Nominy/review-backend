@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { isObject } from "../../shared/http";
+import { createWriteLock, isMissingFileError } from "../../shared/file-store";
 import type {
   CategoryName,
   PendingTemplateProposalQueueItem,
@@ -9,16 +10,7 @@ import type {
   TemplateSuggestionProposal
 } from "./types";
 
-let writeQueueState: Promise<unknown> = Promise.resolve();
-
-function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = writeQueueState.then(fn, fn);
-  writeQueueState = next.then(
-    () => undefined,
-    () => undefined
-  );
-  return next;
-}
+const withWriteLock = createWriteLock();
 
 function toStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) {
@@ -93,12 +85,7 @@ async function readQueue(filePath: string): Promise<PendingTemplateProposalQueue
     }
     return parsed.map(parseQueueItem);
   } catch (error) {
-    if (
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      (error as { code?: unknown }).code === "ENOENT"
-    ) {
+    if (isMissingFileError(error)) {
       return [];
     }
     throw error;

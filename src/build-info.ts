@@ -19,7 +19,11 @@ function normalizeCommit(value: string): string {
   return /^[0-9a-f]{7,40}$/i.test(value) ? value : "";
 }
 
+let cached: BuildInfo | undefined;
+
+/** Describes the code this process started with; resolved once instead of spawning git per /health request. */
 export function getBuildInfo(): BuildInfo {
+  if (cached) return cached;
   const envCommit = normalizeCommit(process.env.GIT_COMMIT || process.env.GITHUB_SHA || "");
   const gitCommit = envCommit || normalizeCommit(readGitValue(["rev-parse", "HEAD"]));
   const branch =
@@ -28,10 +32,11 @@ export function getBuildInfo(): BuildInfo {
     readGitValue(["branch", "--show-current"]) ||
     "unknown";
 
-  return {
+  cached = {
     commit: gitCommit || "unknown",
     shortCommit: gitCommit ? gitCommit.slice(0, 12) : "unknown",
     branch,
     source: envCommit ? "env" : gitCommit ? "git" : "unknown"
   };
+  return cached;
 }

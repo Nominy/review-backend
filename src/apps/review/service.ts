@@ -15,13 +15,12 @@ import {
 } from "./review-sessions";
 import { appendPendingTemplateProposal } from "./pending-template-proposals";
 import { persistApprovedTemplateSuggestion } from "./template-admin";
-import { renderFeedbackFromTemplateMatches, renderTemplateOpinionText } from "./template-renderer";
+import { clipNote, renderFeedbackFromTemplateMatches, renderTemplateOpinionText } from "./template-renderer";
 import { extractChanges } from "./change-extractor";
 import { generateTemplateSuggestions } from "./template-suggestion-engine";
 import { CATEGORIES } from "./rules";
 import { BACKEND_VERSION } from "../../version";
 import type {
-  AnalyticsEventType,
   BabelDiffPayload,
   CategoryName,
   CreateReviewSessionResponse,
@@ -66,29 +65,9 @@ function buildPreparedPayload(input: {
   };
 }
 
-async function safeLogAnalytics(input: {
-  reviewActionId: string;
-  original: NormalizedState;
-  current: NormalizedState;
-  prepared: PreparedPayload;
-  babelDiff?: BabelDiffPayload | null;
-  aiReview?: unknown;
-  inputBoxes?: Record<string, unknown>;
-  metadata?: Record<string, unknown>;
-  eventType: AnalyticsEventType;
-}): Promise<void> {
+async function safeLogAnalytics(input: Parameters<typeof logReviewAnalytics>[0]): Promise<void> {
   try {
-    await logReviewAnalytics({
-      eventType: input.eventType,
-      reviewActionId: input.reviewActionId,
-      original: input.original,
-      current: input.current,
-      prepared: input.prepared,
-      babelDiff: input.babelDiff,
-      aiReview: input.aiReview,
-      inputBoxes: input.inputBoxes,
-      metadata: input.metadata
-    });
+    await logReviewAnalytics(input);
   } catch (error) {
     console.error(
       `[babel-review-backend] failed to write analytics log: ${
@@ -143,20 +122,6 @@ function buildCardRationale(card: {
     return card.templateDescription;
   }
   return `Matched template ${card.matchedTemplateId}.`;
-}
-
-function clipNote(note: string, maxLen = 500): string {
-  const clean = note.trim();
-  if (clean.length <= maxLen) {
-    return clean;
-  }
-
-  const candidate = clean.slice(0, maxLen);
-  const cutIndex = candidate.lastIndexOf(" ");
-  if (cutIndex >= 0) {
-    return candidate.slice(0, cutIndex).trim();
-  }
-  return candidate.trim();
 }
 
 function buildSyntheticTemplateId(proposal: TemplateSuggestionProposal): string {
@@ -405,7 +370,7 @@ async function computeReviewOutcome(input: {
   original: NormalizedState;
   current: NormalizedState;
   babelDiff?: BabelDiffPayload | null;
-}, apiKey = '', requestedModel = config.reviewDecisionModel): Promise<{
+}, apiKey: string, requestedModel: string): Promise<{
   prepared: PreparedPayload;
   llm: GenerateResponse["llm"];
   changes: CreateReviewSessionResponse["changes"];
@@ -478,7 +443,7 @@ export async function generateFeedback(input: {
   original: NormalizedState;
   current: NormalizedState;
   babelDiff?: BabelDiffPayload | null;
-}, apiKey = '', model = config.openRouterModel): Promise<GenerateResponse> {
+}, apiKey: string, model: string): Promise<GenerateResponse> {
   try {
     await logReviewTextPair({
       reviewActionId: input.reviewActionId,
@@ -522,7 +487,7 @@ export async function createInteractiveReviewSession(input: {
   original: NormalizedState;
   current: NormalizedState;
   babelDiff?: BabelDiffPayload | null;
-}, apiKey = '', model = config.openRouterModel): Promise<CreateReviewSessionResponse> {
+}, apiKey: string, model: string): Promise<CreateReviewSessionResponse> {
   const outcome = await computeReviewOutcome(input, apiKey, model);
   const session = await createStoredReviewSession(config.reviewSessionsDir, {
     reviewActionId: input.reviewActionId,
@@ -681,8 +646,8 @@ export async function updateInteractiveReviewSessionCardTemplateMatch(input: {
     metadata: {
       sessionId: session.sessionId,
       cardId: input.cardId,
-      templateId: requestedTemplateId || null,
-      matchAction: requestedTemplateId ? "manual_select" : "manual_clear"
+      templateId: requestedTemplateId,
+      matchAction: "manual_select"
     }
   });
 
@@ -730,7 +695,7 @@ export async function clearInteractiveReviewSessionCardTemplateMatch(input: {
 
 export async function generateInteractiveTemplateSuggestions(input: {
   sessionId: string;
-}, apiKey = ''): Promise<CreateReviewSessionResponse> {
+}, apiKey: string): Promise<CreateReviewSessionResponse> {
   const existing = await getReviewSession(config.reviewSessionsDir, input.sessionId);
   if (!existing) {
     throw new Error("Review session not found.");

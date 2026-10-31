@@ -1,16 +1,15 @@
 import { config } from '../config';
 import { resolveReviewDecisionModel } from './openrouter-decisions';
 
-const MODEL_ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i;
-
 /** Review classification/grading use the requested decision-model ID, or the configured default. */
 export function requestModel(headers: Record<string, string | undefined>): string {
   const supplied = headers['x-openrouter-model']?.trim();
   if (!supplied) return resolveReviewDecisionModel(config.reviewDecisionModel);
-  if (supplied.length > 128 || !MODEL_ID.test(supplied)) {
+  try {
+    return resolveReviewDecisionModel(supplied);
+  } catch {
     throw Object.assign(new Error('A valid OpenRouter decision model ID is required (for example cloudflare/clef-omni).'), { statusCode: 400 });
   }
-  return resolveReviewDecisionModel(supplied);
 }
 
 export function requestApiKey(headers: Record<string, string | undefined>): string {
