@@ -20,7 +20,7 @@ export function createApp(): AnyElysia {
     .use(
       cors({
         origin: config.corsOrigin,
-        methods: ["GET", "POST", "PUT", "OPTIONS"],
+        methods: ["GET", "POST", "OPTIONS"],
         allowedHeaders: ["Content-Type", "Authorization", "X-OpenRouter-Key", "X-OpenRouter-Model"]
       })
     )
