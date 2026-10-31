@@ -104,7 +104,6 @@ function evaluateFindings(testCase: EvalCase, predicted: string[]): {
   status: "PASS" | "FAIL";
 } {
   const predictedSet = new Set(predicted);
-  const requiredSet = new Set(testCase.requiredFindings);
   const allowedSet = new Set([
     ...testCase.requiredFindings,
     ...(Array.isArray(testCase.allowedFindings) ? testCase.allowedFindings : [])
