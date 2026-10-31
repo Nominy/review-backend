@@ -4,10 +4,10 @@ import {
   requestOpenRouterChat,
   shouldUseGeminiPromptCaching,
   type OpenRouterContentPart,
-  type OpenRouterReasoningEffort,
-  type OpenRouterServiceTier
+  type OpenRouterReasoningEffort
 } from "../../shared/openrouter-client";
 import { selectAudioTracksForRow, sliceAudioTrackForRow, type SliceAudioArgs } from "./audio-cues";
+import { resolveServiceTier } from "./request-parsing";
 import type {
   AudioCueAudioTrackInput,
   BrokerRedistributeTextRequest,
@@ -27,10 +27,6 @@ type BrokerTranscribeDeps = {
 type BrokerRedistributeTextGroupRequest = Omit<BrokerRedistributeTextRequest, "groups"> & {
   group: BrokerRedistributionGroup;
 };
-
-function normalizeServiceTier(value: OpenRouterServiceTier | undefined): OpenRouterServiceTier {
-  return value === "default" || value === "priority" || value === "flex" ? value : "flex";
-}
 
 function normalizeReasoningEffort(value: BrokerTranscribeSegmentRequest["reasoningEffort"]): OpenRouterReasoningEffort | undefined {
   return value && value !== "default" ? value : undefined;
@@ -207,7 +203,7 @@ export async function transcribeSegmentWithModel(
     ],
     providerSort: "latency",
     reasoningEffort: normalizeReasoningEffort(request.reasoningEffort),
-    serviceTier: normalizeServiceTier(request.serviceTier),
+    serviceTier: resolveServiceTier(request.serviceTier),
     temperature: 0.05,
     title: "Babel Helper AI Broker"
   });
@@ -238,7 +234,7 @@ async function reviewRedistributionGroupWithModel(
     ],
     providerSort: "latency",
     reasoningEffort: normalizeReasoningEffort(request.reasoningEffort),
-    serviceTier: normalizeServiceTier(request.serviceTier),
+    serviceTier: resolveServiceTier(request.serviceTier),
     temperature: 0.1,
     title: "Babel Helper AI Broker"
   });

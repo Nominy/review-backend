@@ -14,6 +14,7 @@ import {
 import { rewriteRowWithModel } from "./openrouter";
 import { buildSystemPrompt } from "./prompt";
 import { getProjectPresetOrThrow } from "./project-presets";
+import { resolveServiceTier } from "./request-parsing";
 import type {
   AudioCueAudioTrackInput,
   AudioCueClipInput,
@@ -22,7 +23,6 @@ import type {
   GenerateDraftRequest,
   GenerateDraftResponse,
   OpenRouterReasoningEffort,
-  OpenRouterServiceTier,
   RowRewriteContext
 } from "./types";
 import { validateRewrittenRow } from "./validators";
@@ -131,10 +131,6 @@ function validateAudioTiming(row: GenerateDraftRequest["rows"][number]): void {
   if (row.startSeconds === null || row.endSeconds === null || row.endSeconds <= row.startSeconds) {
     throw new Error("missing_row_timing");
   }
-}
-
-function normalizeServiceTier(value: GenerateDraftRequest["serviceTier"]): OpenRouterServiceTier {
-  return value === "default" || value === "priority" || value === "flex" ? value : "flex";
 }
 
 function normalizeReasoningEffort(value: GenerateDraftRequest["reasoningEffort"]): OpenRouterReasoningEffort | undefined {
@@ -458,7 +454,7 @@ export async function generateDraft(
   const systemPrompt = buildSystemPrompt(preset);
   const requestedApiKey = typeof request.openRouterApiKey === "string" ? request.openRouterApiKey.trim() : "";
   const apiKey = deps.apiKey ?? requestedApiKey;
-  const serviceTier = normalizeServiceTier(request.serviceTier);
+  const serviceTier = resolveServiceTier(request.serviceTier);
   const reasoningEffort = normalizeReasoningEffort(request.reasoningEffort);
 
   if (!deps.rewriteRow && !testMode && !apiKey) {

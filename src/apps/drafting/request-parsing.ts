@@ -1,7 +1,12 @@
 import { isObject } from "../../shared/http";
-import type { AudioCueAudioTrackInput } from "./types";
+import type { AudioCueAudioTrackInput, OpenRouterServiceTier } from "./types";
 
 const SUPPORTED_REASONING_EFFORTS = ["default", "none", "minimal", "low", "medium", "high", "xhigh"];
+
+/** Drafting and broker requests run on OpenRouter's flex tier unless the request picks one. */
+export function resolveServiceTier(value: OpenRouterServiceTier | undefined): OpenRouterServiceTier {
+  return value === "default" || value === "priority" || value === "flex" ? value : "flex";
+}
 
 /** Validates the user key and optional OpenRouter options shared by drafting and broker requests. */
 export function assertModelOptions(body: Record<string, unknown>): void {
