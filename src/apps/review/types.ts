@@ -206,10 +206,6 @@ export type TemplatePromptEntry = {
 
 export type TemplatePromptCatalog = Record<TemplateCategory, TemplatePromptEntry[]>;
 
-export type TemplateSelectionResponse = {
-  findings: string[];
-};
-
 export type ChangeType =
   | "TEXT CHANGE"
   | "TIMESTAMP SHIFT"

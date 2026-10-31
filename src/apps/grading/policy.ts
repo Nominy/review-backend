@@ -1,6 +1,7 @@
-import type { CategoryName, EditSeverity } from "./types";
+import type { CategoryName } from "../review/types";
+import type { EditSeverity } from "./types";
 
-export const GRADING_THRESHOLDS = {
+const GRADING_THRESHOLDS = {
   'Word Accuracy': { repeated: 2, systemic: 5, basis: 'count' },
   'Timestamp Accuracy': { repeated: 2, systemic: 3, basis: 'timing' },
   'Punctuation & Formatting': { repeated: 2, systemic: 5, basis: 'count' },

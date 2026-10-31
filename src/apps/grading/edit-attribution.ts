@@ -1,5 +1,6 @@
 import { TIMING_THRESHOLDS } from "./policy";
-import type { Annotation, CategoryName, EditSeverity, PromptSample } from "./types";
+import type { Annotation, CategoryName } from "../review/types";
+import type { EditSeverity, PromptSample } from "./types";
 
 export type EditAtom = {
   kind: string;

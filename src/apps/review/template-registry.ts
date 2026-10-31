@@ -179,11 +179,6 @@ function sortTemplates(left: ReviewTemplate, right: ReviewTemplate): number {
   return left.id.localeCompare(right.id);
 }
 
-export function getTemplateFilePath(category: CategoryName): string {
-  ensureTemplateDirectory();
-  return join(templateDirectory(), CATEGORY_FILE_NAMES[category]);
-}
-
 function ensureTemplateDirectory(): void {
   if (existsSync(templateDirectory())) {
     return;

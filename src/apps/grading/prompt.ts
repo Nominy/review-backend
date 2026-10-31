@@ -1,4 +1,4 @@
-import { CATEGORIES } from "./rules";
+import { CATEGORIES } from "../review/rules";
 import type { PromptPacket } from "./types";
 import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, REVIEW_INTERPRETATION } from "../../shared/guidelines";
 import { gradingPolicy } from "./policy";

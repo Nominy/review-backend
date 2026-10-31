@@ -32,7 +32,7 @@ function hash32(input: string): number {
   return hash >>> 0;
 }
 
-export function pickTemplateVariant(template: ReviewTemplate, reviewActionId: string): string {
+function pickTemplateVariant(template: ReviewTemplate, reviewActionId: string): string {
   const variants = template.reportTexts.map((item) => item.trim()).filter(Boolean);
   if (!variants.length) {
     return "";

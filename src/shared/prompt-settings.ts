@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 export type PromptSettings = { classifier: string | null; grader: string | null };
 const empty: PromptSettings = { classifier: null, grader: null };
-export const promptSettingsPath = () => resolve(process.env.PROMPT_SETTINGS_PATH || 'data/prompt-lab/prompts.json');
+const promptSettingsPath = () => resolve(process.env.PROMPT_SETTINGS_PATH || 'data/prompt-lab/prompts.json');
 export function readPromptSettings(path = promptSettingsPath()) {
   const settings: PromptSettings = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { ...empty };
   validatePromptSettings(settings);

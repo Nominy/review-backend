@@ -133,14 +133,6 @@ export async function appendPendingTemplateProposal(
   });
 }
 
-export async function removePendingTemplateProposal(
-  filePath: string,
-  queueId: string
-): Promise<boolean> {
-  const removed = await removePendingTemplateProposals(filePath, [queueId]);
-  return removed.length > 0;
-}
-
 export async function removePendingTemplateProposals(
   filePath: string,
   queueIds: string[]

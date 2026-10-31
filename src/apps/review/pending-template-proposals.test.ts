@@ -12,7 +12,6 @@ const templateAdminModule = await import("./template-admin");
 const {
   appendPendingTemplateProposal,
   listPendingTemplateProposals,
-  removePendingTemplateProposal,
   removePendingTemplateProposals
 } = pendingModule;
 const { findPersistedPendingSuggestionQueueIds } = templateAdminModule;
@@ -79,19 +78,6 @@ function template(
 }
 
 describe("pending template proposal queue", () => {
-  test("removes a single queue item and returns false when repeated", async () => {
-    const queuePath = await createQueuePath();
-
-    await appendPendingTemplateProposal(queuePath, buildQueueItem({ queueId: "queue-a" }));
-    await appendPendingTemplateProposal(queuePath, buildQueueItem({ queueId: "queue-b" }));
-
-    expect(await removePendingTemplateProposal(queuePath, "queue-a")).toBe(true);
-    expect(await removePendingTemplateProposal(queuePath, "queue-a")).toBe(false);
-
-    const items = await listPendingTemplateProposals(queuePath);
-    expect(items.map((item) => item.queueId)).toEqual(["queue-b"]);
-  });
-
   test("removes a batch atomically and ignores missing ids", async () => {
     const queuePath = await createQueuePath();
 

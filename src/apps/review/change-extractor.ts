@@ -2,7 +2,7 @@ import type { CategoryName, Change, ChangeType, PromptPacket } from "./types";
 
 // Change types scope the template catalog included in each classification prompt.
 
-export const CHANGE_TYPE_CATEGORIES: Record<ChangeType, CategoryName[]> = {
+const CHANGE_TYPE_CATEGORIES: Record<ChangeType, CategoryName[]> = {
   "TEXT CHANGE": ["Word Accuracy", "Punctuation & Formatting", "Tags & Emphasis"],
   "TIMESTAMP SHIFT": ["Timestamp Accuracy"],
   "SEG ADDED": ["Segmentation"],

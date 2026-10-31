@@ -6,7 +6,7 @@ import { getReviewHistoryDetail, listReviewHistory, type ReviewHistoryDetail } f
 
 type Pin = { pinnedAt: string; task: ReviewHistoryDetail };
 const path = () => resolve(process.env.LAB_PINS_PATH || 'data/prompt-lab/pinned-tasks.json');
-export function readLabPins(): Pin[] {
+function readLabPins(): Pin[] {
   return existsSync(path()) ? JSON.parse(readFileSync(path(), 'utf8')) : [];
 }
 export async function getLabTask(historyId: string): Promise<ReviewHistoryDetail> {

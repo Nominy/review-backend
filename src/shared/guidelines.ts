@@ -24,7 +24,7 @@ export function guidelinesPrompt(): string {
 export function reviewGuidelines() { return source; }
 
 // Only explicit L1 uncertainty comments are exempt; mandatory service markup stays significant.
-export function stripReviewerComments(text: string): string {
+function stripReviewerComments(text: string): string {
   const stripped = text.replace(/\{\s*Возможно(?=[\s,.:])[^}]*\}/giu, '');
   return stripped === text ? text : stripped.replace(/\s+/g, ' ').trim();
 }

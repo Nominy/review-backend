@@ -3,11 +3,12 @@ import { effectivePrompt } from '../../shared/prompt-settings';
 import { requestOpenRouterDecisions, resolveReviewDecisionModel, type DecisionQuestion, type DecisionResult } from '../../shared/openrouter-decisions';
 import { computeReviewMetrics } from './metrics';
 import { buildGradeQuestions, buildPrompts, SCORE_RUBRIC } from './prompt';
-import { CATEGORIES } from './rules';
-import type { CategoryName, NormalizedState, PromptPacket } from './types';
+import { CATEGORIES } from '../review/rules';
+import type { CategoryName, NormalizedState } from '../review/types';
+import type { PromptPacket } from './types';
 import { composeReviewSystemPrompt } from '../../shared/guidelines';
 
-export const GRADING_VERSION = 'guidelines-2026-10-decisions-v5';
+const GRADING_VERSION = 'guidelines-2026-10-decisions-v5';
 export type GradingInput = { reviewActionId: string; original: NormalizedState; current: NormalizedState };
 export type Grade = { category: CategoryName; score: 1 | 2 | 3; note: string };
 const evidenceKeys = {

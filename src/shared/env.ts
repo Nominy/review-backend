@@ -54,14 +54,6 @@ export function loadDefaultEnvFiles(): void {
   }
 }
 
-export function requireEnv(name: string): string {
-  const value = (process.env[name] || "").trim();
-  if (!value) {
-    throw new Error(`Missing required env var: ${name}`);
-  }
-  return value;
-}
-
 export function optionalEnv(name: string, fallback: string): string {
   const value = (process.env[name] || "").trim();
   return value || fallback;

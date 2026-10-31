@@ -1,10 +1,11 @@
 import { reviewEvidenceAnnotations } from "../../shared/guidelines";
 import { buildScoreCap } from "./policy";
 import { classifyStablePair, toPromptSample, type EditAtom } from "./edit-attribution";
-import type { Annotation, CategoryName, NormalizedState, PromptCategoryEvidence, PromptPacket } from "./types";
+import type { Annotation, CategoryName, NormalizedState } from "../review/types";
+import type { PromptCategoryEvidence, PromptPacket } from "./types";
 
-export const METRICS_VERSION = "v4";
-export const PROMPT_VERSION = "v4-ru-guidelines";
+const METRICS_VERSION = "v4";
+const PROMPT_VERSION = "v4-ru-guidelines";
 
 type LinkSummary = {
   oldToNew: Map<string, string[]>;

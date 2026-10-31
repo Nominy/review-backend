@@ -14,11 +14,6 @@ export function isNonEmptyStringArray(value: unknown): value is string[] {
   return value.every((item) => typeof item === "string" && !!item.trim());
 }
 
-export function toFiniteNumber(value: unknown): number | null {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 export function getErrorStatus(error: unknown, fallback = 500): number {
   if (error && typeof error === "object" && "statusCode" in error) {
     const parsed = Number((error as { statusCode?: unknown }).statusCode);

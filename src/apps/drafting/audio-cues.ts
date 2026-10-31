@@ -63,7 +63,7 @@ export function buildAudioCueTempPaths(id: string, fileName: string): { inputPat
   };
 }
 
-export function buildAudioCueBatchTempPaths(
+function buildAudioCueBatchTempPaths(
   id: string,
   fileName: string,
   outputCount: number

@@ -10,8 +10,8 @@ import type {
 import { buildStructuralDiffPromptPacket } from "./structural-diff";
 import { alignSegments, diffWords } from "./text-diff";
 
-export const METRICS_VERSION = "v9";
-export const PROMPT_VERSION = "v16-ru-guidelines";
+const METRICS_VERSION = "v9";
+const PROMPT_VERSION = "v16-ru-guidelines";
 
 function normalizeWhitespace(text: string): string {
   return String(text || "").replace(/\s+/g, " ").trim();
