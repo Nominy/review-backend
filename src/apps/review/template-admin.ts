@@ -539,11 +539,10 @@ export async function saveTemplatesLabDraft(input: {
         const submitted = submittedByCategory.get(category)!;
 
         if (submitted.fileVersion !== currentFile.version) {
-          const error = new Error(
-            `Template file ${category} changed on disk. Refresh Templates Lab before saving.`
+          throw withStatusCode(
+            new Error(`Template file ${category} changed on disk. Refresh Templates Lab before saving.`),
+            409
           );
-          (error as Error & { statusCode?: number }).statusCode = 409;
-          throw error;
         }
 
         const validated = validateTemplateRegistryFileData(currentFile.fileName, {
@@ -565,6 +564,8 @@ export async function saveTemplatesLabDraft(input: {
           filePath: currentFile.filePath
         });
       }
+      // Template ids must also be unique across categories; a clash is a draft error, not a server failure.
+      normalizeTemplateFiles(nextFiles);
     } catch (error) {
       throw withStatusCode(error, 400);
     }

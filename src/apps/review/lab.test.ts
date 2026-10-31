@@ -246,3 +246,10 @@ it('rejects a stale Lab save after an approved suggestion changed the same templ
   const saved = (await listTemplatesLabData()).categories.find(group => group.category === 'Word Accuracy')!;
   expect(saved.templates.find(template => template.id === target.id)!.title).toBe('Approved title');
 });
+it('rejects a Lab save that reuses a template id across categories as a client error', async () => {
+  config.pendingTemplateProposalPath = join(directory, 'pending.json');
+  const categories = (await listTemplatesLabData()).categories;
+  const [first, second] = categories;
+  second.templates.push({ ...first.templates[0] });
+  await expect(saveTemplatesLabDraft({ categories })).rejects.toMatchObject({ statusCode: 400, message: `Duplicate template id: ${first.templates[0].id}` });
+});
