@@ -4,7 +4,6 @@ import { gradingPolicy } from '../grading/policy';
 import { fileURLToPath } from "node:url";
 import type { AnyElysia, InferContext } from "elysia";
 import {
-  buildPreparedPayload,
   createInteractiveReviewSession,
   clearInteractiveReviewSessionCardTemplateMatch,
   decideInteractiveTemplateSuggestion,
@@ -17,24 +16,16 @@ import {
   updateInteractiveReviewSessionComments
 } from "./service";
 import { searchTemplates } from "./template-search";
-import { getReviewHistoryDetail, listReviewHistory } from "./history";
 import { config } from "../../config";
 import { getLabTask, listLabTasks, setLabTaskPin } from "./lab-pins";
 import { labPromptSettings, replayLabTask } from "./lab-service";
 import { savePromptSettings, validatePromptSettings } from "../../shared/prompt-settings";
-import {
-  createTemplateForLab,
-  importTemplatesFromCsv,
-  listTemplatesLabData,
-  saveTemplatesLabDraft,
-  updateTemplateForLab
-} from "./template-admin";
-import type { AnalyticsEventType, BabelDiffPayload, NormalizedState } from "./types";
+import { listTemplatesLabData, saveTemplatesLabDraft } from "./template-admin";
+import type { BabelDiffPayload, NormalizedState } from "./types";
 import {
   type RouteSet,
   getErrorMessage,
   getErrorStatus,
-  isNonEmptyStringArray,
   isObject
 } from "../../shared/http";
 
@@ -68,27 +59,17 @@ type FinalizeReviewSessionBody = {
   mode?: "skip" | "apply";
 };
 
-type TemplatesLabCreateBody = {
-  category: string;
-  name: string;
-  errorDescription: string;
-  templateTexts: string[];
-};
-
-type TemplatesLabUpdateBody = {
-  name: string;
-  errorDescription: string;
-  templateTexts: string[];
-  enabled: boolean;
-};
-
 type TemplatesLabSaveBody = {
   categories: unknown[];
 };
 
-const TEMPLATES_LAB_INDEX_PATH = fileURLToPath(new URL("./templates-lab/index.html", import.meta.url));
-const TEMPLATES_LAB_STYLES_PATH = fileURLToPath(new URL("./templates-lab/styles.css", import.meta.url));
-const TEMPLATES_LAB_APP_PATH = fileURLToPath(new URL("./templates-lab/app.js", import.meta.url));
+const TEMPLATES_LAB_FILES: Record<string, string> = {
+  "/templates-lab": "index.html",
+  "/templates-lab/styles.css": "styles.css",
+  "/templates-lab/app.js": "app.js",
+  "/templates-lab/workspace.js": "workspace.js",
+  "/templates-lab/layout.js": "layout.js"
+};
 
 function assertPrepareBody(body: unknown): asserts body is PrepareBody {
   if (!isObject(body)) throw new Error("Body must be an object.");
@@ -113,42 +94,6 @@ function assertSubmitTranscriptReviewActionBody(
   }
   if (candidate.metadata !== undefined && !isObject(candidate.metadata)) {
     throw new Error("metadata must be an object when provided.");
-  }
-}
-
-function assertTemplatesLabCreateBody(body: unknown): asserts body is TemplatesLabCreateBody {
-  if (!isObject(body)) {
-    throw new Error("Body must be an object.");
-  }
-  if (typeof body.category !== "string" || !body.category.trim()) {
-    throw new Error("category is required.");
-  }
-  if (typeof body.name !== "string" || !body.name.trim()) {
-    throw new Error("name is required.");
-  }
-  if (typeof body.errorDescription !== "string" || !body.errorDescription.trim()) {
-    throw new Error("errorDescription is required.");
-  }
-  if (!isNonEmptyStringArray(body.templateTexts)) {
-    throw new Error("templateTexts is required.");
-  }
-}
-
-function assertTemplatesLabUpdateBody(body: unknown): asserts body is TemplatesLabUpdateBody {
-  if (!isObject(body)) {
-    throw new Error("Body must be an object.");
-  }
-  if (typeof body.name !== "string" || !body.name.trim()) {
-    throw new Error("name is required.");
-  }
-  if (typeof body.errorDescription !== "string" || !body.errorDescription.trim()) {
-    throw new Error("errorDescription is required.");
-  }
-  if (!isNonEmptyStringArray(body.templateTexts)) {
-    throw new Error("templateTexts is required.");
-  }
-  if (typeof body.enabled !== "boolean") {
-    throw new Error("enabled is required.");
   }
 }
 
@@ -237,18 +182,6 @@ function requireTemplatesLabAccess(
   return { error: "Unauthorized" };
 }
 
-function requireHistoryAccess(
-  authorization: string | undefined,
-  set: RouteSet
-): { error: string } | null {
-  if (!config.templatesLabEnabled) {
-    set.status = 404;
-    return { error: "History API is disabled." };
-  }
-
-  return requireTemplatesLabAccess(authorization, set);
-}
-
 async function submitTranscriptReviewAction({ body, set }: InferContext<AnyElysia>) {
   try {
     assertSubmitTranscriptReviewActionBody(body);
@@ -312,12 +245,10 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
     if (blocked) return blocked;
     try { return await replayLabTask(body, isObject(body) && body.previewOnly === true ? '' : requestApiKey(headers), requestModel(headers)); }
     catch (error) { set.status = getErrorStatus(error, 502); return { error: getErrorMessage(error) }; }
-  }).get('/templates-lab/workspace.js', ({ headers, set }) => {
+  });
+  for (const [path, file] of Object.entries(TEMPLATES_LAB_FILES)) app.get(path, ({ headers, set }) => {
     const blocked = requireTemplatesLabAccess(headers.authorization, set);
-    return blocked || Bun.file(fileURLToPath(new URL("./templates-lab/workspace.js", import.meta.url)));
-  }).get('/templates-lab/layout.js', ({ headers, set }) => {
-    const blocked = requireTemplatesLabAccess(headers.authorization, set);
-    return blocked || Bun.file(fileURLToPath(new URL("./templates-lab/layout.js", import.meta.url)));
+    return blocked || Bun.file(fileURLToPath(new URL("./templates-lab/" + file, import.meta.url)));
   });
   for (const extension of ['css', 'js']) app.get('/templates-lab/shared-ui.' + extension, async ({ headers, set }) => {
     const blocked = requireTemplatesLabAccess(headers.authorization, set);
@@ -331,42 +262,6 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
     catch (error) { set.status = 400; return { error: getErrorMessage(error) }; }
   });
   app
-    .get("/templates-lab", ({ headers, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-      return Bun.file(TEMPLATES_LAB_INDEX_PATH);
-    })
-    .get("/templates-lab/styles.css", ({ headers, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-      return Bun.file(TEMPLATES_LAB_STYLES_PATH);
-    })
-    .get("/templates-lab/app.js", ({ headers, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-      return Bun.file(TEMPLATES_LAB_APP_PATH);
-    })
-    .post("/api/review/prepare", ({ body, set }) => {
-      try {
-        assertPrepareBody(body);
-        return buildPreparedPayload({
-          reviewActionId: body.reviewActionId,
-          original: body.original,
-          current: body.current,
-          babelDiff: body.babelDiff ?? null
-        });
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        set.status = msg.includes("required") || msg.includes("Body") ? 400 : 500;
-        return { error: msg };
-      }
-    })
     .post("/api/review/generate", async ({ body, headers, set }) => {
       try {
         assertPrepareBody(body);
@@ -503,44 +398,8 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
         return { error: message };
       }
     })
-    .get("/api/review-history", async ({ headers, query, set }) => {
-      const blocked = requireHistoryAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-
-      try {
-        const supportedEventTypes = new Set<AnalyticsEventType>([
-          "review_generate",
-          "submit_transcript_review_action",
-          "review_session_created",
-          "review_session_opened",
-          "review_card_commented",
-          "template_suggestions_generated",
-          "template_suggestion_approved",
-          "template_suggestion_rejected",
-          "interactive_session_skipped",
-          "interactive_review_applied"
-        ]);
-        const eventType =
-          typeof query.eventType === "string" && supportedEventTypes.has(query.eventType as AnalyticsEventType)
-            ? (query.eventType as AnalyticsEventType)
-            : "";
-
-        return await listReviewHistory({
-          logPath: config.analyticsLogPath,
-          limit: Number(query.limit),
-          reviewActionId: typeof query.reviewActionId === "string" ? query.reviewActionId : "",
-          eventType,
-          query: typeof query.query === "string" ? query.query : ""
-        });
-      } catch (error) {
-        set.status = getErrorStatus(error, 500);
-        return { error: getErrorMessage(error) };
-      }
-    })
     .get("/api/review-history/:historyId", async ({ headers, params, set }) => {
-      const blocked = requireHistoryAccess(headers.authorization, set);
+      const blocked = requireTemplatesLabAccess(headers.authorization, set);
       if (blocked) {
         return blocked;
       }
@@ -587,83 +446,7 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
         return { error: getErrorMessage(error) };
       }
     })
-    .post("/api/templates-lab/templates", async ({ body, headers, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-
-      try {
-        assertTemplatesLabCreateBody(body);
-        set.status = 201;
-        return await createTemplateForLab({
-          category: body.category,
-          name: body.name,
-          errorDescription: body.errorDescription,
-          templateTexts: body.templateTexts
-        });
-      } catch (error) {
-        set.status = getErrorStatus(
-          error,
-          getErrorMessage(error).includes("required") || getErrorMessage(error).includes("Body")
-            ? 400
-            : 500
-        );
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .put("/api/templates-lab/templates/:id", async ({ params, body, headers, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-
-      try {
-        assertTemplatesLabUpdateBody(body);
-        return await updateTemplateForLab({
-          id: params.id,
-          name: body.name,
-          errorDescription: body.errorDescription,
-          templateTexts: body.templateTexts,
-          enabled: body.enabled
-        });
-      } catch (error) {
-        set.status = getErrorStatus(
-          error,
-          getErrorMessage(error).includes("required") || getErrorMessage(error).includes("Body")
-            ? 400
-            : 500
-        );
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .post("/api/templates-lab/import-csv", async ({ headers, request, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-
-      try {
-        const formData = await request.formData();
-        const fileField = formData.get("file");
-        let csvText = "";
-
-        if (typeof fileField === "string") {
-          csvText = fileField;
-        } else if (fileField && typeof (fileField as Blob).text === "function") {
-          csvText = await (fileField as Blob).text();
-        } else {
-          throw new Error("CSV file is required.");
-        }
-
-        return await importTemplatesFromCsv(csvText);
-      } catch (error) {
-        set.status = getErrorStatus(error, 500);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .post("/api/trpc/transcriptions.submitTranscriptReviewAction", submitTranscriptReviewAction)
-    .post("/api/analytics/submit-transcript-review-action", submitTranscriptReviewAction);
+    .post("/api/trpc/transcriptions.submitTranscriptReviewAction", submitTranscriptReviewAction);
 
   return app;
 }

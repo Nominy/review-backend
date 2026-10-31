@@ -7,13 +7,6 @@ export function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-export function isNonEmptyStringArray(value: unknown): value is string[] {
-  if (!Array.isArray(value) || !value.length) {
-    return false;
-  }
-  return value.every((item) => typeof item === "string" && !!item.trim());
-}
-
 export function getErrorStatus(error: unknown, fallback = 500): number {
   if (error && typeof error === "object" && "statusCode" in error) {
     const parsed = Number((error as { statusCode?: unknown }).statusCode);

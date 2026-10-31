@@ -39,7 +39,7 @@ describe("createApp", () => {
 
   it("keeps the review API mounted under the existing namespace", async () => {
     const response = await createApp().handle(
-      new Request("http://localhost/api/review/prepare", {
+      new Request("http://localhost/api/review/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({})

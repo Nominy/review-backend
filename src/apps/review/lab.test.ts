@@ -35,7 +35,7 @@ afterEach(() => { if (previousPins === undefined) delete process.env.LAB_PINS_PA
 it('finds the three latest distinct checked tasks beyond repeated session events', async () => {
   const entries = [entry('older'), entry('third'), entry('second'), ...Array.from({ length: 230 }, () => entry('latest', 'review_graded')), entry('ignored', 'review_session_opened')];
   writeFileSync(config.analyticsLogPath, entries.map(item => JSON.stringify(item)).join('\n'));
-  const result = await listReviewHistory({ logPath: config.analyticsLogPath, limit: 3, checkedOnly: true, distinctTasks: true });
+  const result = await listReviewHistory({ logPath: config.analyticsLogPath, limit: 3 });
   expect(result.items.map(item => item.reviewActionId)).toEqual(['latest', 'second', 'third']);
 });
 it('saves prompts atomically and rejects stale revisions and invalid prompts', () => {

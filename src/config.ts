@@ -32,8 +32,6 @@ export const config = {
   openRouterApiKey: optionalEnv("OPENROUTER_API_KEY", ""),
   openRouterModel: optionalEnv("OPENROUTER_MODEL", "google/gemini-3.7-flash"),
   reviewDecisionModel: optionalEnv("REVIEW_DECISION_MODEL", DEFAULT_REVIEW_DECISION_MODEL),
-  localEngineBaseUrl: optionalEnv("LOCAL_ENGINE_BASE_URL", "http://127.0.0.1:8767"),
-  localEngineEnabled: booleanEnv("LOCAL_ENGINE_ENABLED", false),
   analyticsLogPath: optionalEnv("ANALYTICS_LOG_PATH", "logs/pm2/review-backend.out.log"),
   reviewSessionsDir: optionalEnv("REVIEW_SESSIONS_DIR", "data/review-sessions"),
   pendingTemplateProposalPath: optionalEnv(

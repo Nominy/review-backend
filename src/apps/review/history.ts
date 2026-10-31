@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { buildPreparedPayload } from "./service";
+import { computeReviewMetrics } from "./metrics";
 import type { AnalyticsEventType, BabelDiffPayload, NormalizedState } from "./types";
 import { isObject } from "../../shared/http";
 import { extractChanges } from './change-extractor';
@@ -38,13 +38,6 @@ export type ReviewHistorySummary = {
   reviewActionId: string;
   originalSegments: number;
   currentSegments: number;
-  textDiffCount: number;
-  timingDiffCount: number;
-  unmatchedOriginalCount: number;
-  unmatchedCurrentCount: number;
-  matchedTemplateIds: string[];
-  feedbackCount: number;
-  model: string | null;
 };
 
 export type ReviewHistoryDetail = {
@@ -60,7 +53,6 @@ export type ReviewHistoryDetail = {
   aiReview: unknown;
   metadata: Record<string, unknown>;
   metricsAnalysis: HistoryMetricsAnalysis;
-  reconstructedPrepared: ReturnType<typeof buildPreparedPayload>;
   changes: ReturnType<typeof extractChanges>;
   textDiff: ReturnType<typeof archiveTextDiff>;
 };
@@ -93,17 +85,6 @@ function toEventType(value: unknown): AnalyticsEventType | null {
     default:
       return null;
   }
-}
-
-function toStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value.filter((item): item is string => typeof item === "string" && !!item.trim());
-}
-
-function buildHistoryId(lineNumber: number): string {
-  return String(lineNumber);
 }
 
 function parseHistoryId(value: string): number {
@@ -178,87 +159,44 @@ function summarizeEntry(entry: RawHistoryEntry, lineNumber: number): ReviewHisto
   const overview = isObject(entry.metricsAnalysis?.promptPacket?.overview)
     ? (entry.metricsAnalysis?.promptPacket?.overview as Record<string, unknown>)
     : {};
-  const aiReview = isObject(entry.aiReview) ? entry.aiReview : {};
-  const feedback = Array.isArray(aiReview.feedback) ? aiReview.feedback : [];
 
   return {
-    historyId: buildHistoryId(lineNumber),
+    historyId: String(lineNumber),
     loggedAt: entry.loggedAt || "",
     eventType: entry.eventType || "review_generate",
     reviewActionId: entry.reviewActionId || "",
     originalSegments: Number(overview.originalSegments) || entry.original?.annotations.length || 0,
-    currentSegments: Number(overview.currentSegments) || entry.current?.annotations.length || 0,
-    textDiffCount: Number(overview.textDiffCount) || 0,
-    timingDiffCount: Number(overview.timingDiffCount) || 0,
-    unmatchedOriginalCount: Number(overview.unmatchedOriginalCount) || 0,
-    unmatchedCurrentCount: Number(overview.unmatchedCurrentCount) || 0,
-    matchedTemplateIds: toStringArray(entry.metricsAnalysis?.matchedTemplateIds),
-    feedbackCount: feedback.length,
-    model: typeof aiReview.model === "string" ? aiReview.model : null
+    currentSegments: Number(overview.currentSegments) || entry.current?.annotations.length || 0
   };
 }
 
+const CHECKED_EVENT_TYPES = [
+  "review_generate",
+  "review_graded",
+  "interactive_review_applied",
+  "submit_transcript_review_action"
+];
+
+/** Latest checked tasks, newest first, one entry per review action. */
 export async function listReviewHistory(input: {
   logPath: string;
-  limit?: number;
-  reviewActionId?: string;
-  eventType?: AnalyticsEventType | "";
-  query?: string;
-  checkedOnly?: boolean;
-  distinctTasks?: boolean;
+  limit: number;
   excludeActionIds?: string[];
-}): Promise<{ items: ReviewHistorySummary[]; total: number }> {
+}): Promise<{ items: ReviewHistorySummary[] }> {
   const lines = await readHistoryLines(input.logPath);
-  const summaries: ReviewHistorySummary[] = [];
+  const items: ReviewHistorySummary[] = [];
   const seen = new Set<string>();
-  const normalizedReviewActionId = String(input.reviewActionId || "").trim().toLowerCase();
-  const normalizedQuery = String(input.query || "").trim().toLowerCase();
-  const limit = Math.max(1, Math.min(200, Number(input.limit) || 50));
 
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const lineNumber = index + 1;
+  for (let index = lines.length - 1; index >= 0 && items.length < input.limit; index -= 1) {
     const entry = parseHistoryEntry(lines[index]);
-    if (!entry) {
-      continue;
-    }
+    if (!entry || !CHECKED_EVENT_TYPES.includes(entry.eventType || "")) continue;
     const reviewActionId = String(entry.reviewActionId || "");
-    if (input.excludeActionIds?.includes(reviewActionId)) continue;
-    if (input.checkedOnly && !['review_generate', 'review_graded', 'interactive_review_applied', 'submit_transcript_review_action'].includes(entry.eventType || '')) continue;
-    if (input.distinctTasks && seen.has(reviewActionId)) continue;
-    if (input.eventType && entry.eventType !== input.eventType) {
-      continue;
-    }
-    if (
-      normalizedReviewActionId &&
-      !reviewActionId.toLowerCase().includes(normalizedReviewActionId)
-    ) {
-      continue;
-    }
-    if (normalizedQuery) {
-      const haystack = [
-        reviewActionId,
-        entry.originalText || "",
-        entry.currentText || "",
-        ...toStringArray(entry.metricsAnalysis?.matchedTemplateIds)
-      ]
-        .join("\n")
-        .toLowerCase();
-      if (!haystack.includes(normalizedQuery)) {
-        continue;
-      }
-    }
-
+    if (seen.has(reviewActionId) || input.excludeActionIds?.includes(reviewActionId)) continue;
     seen.add(reviewActionId);
-    summaries.push(summarizeEntry(entry, lineNumber));
-    if (summaries.length >= limit) {
-      break;
-    }
+    items.push(summarizeEntry(entry, index + 1));
   }
 
-  return {
-    items: summaries,
-    total: summaries.length
-  };
+  return { items };
 }
 
 export async function getReviewHistoryDetail(input: {
@@ -274,7 +212,7 @@ export async function getReviewHistoryDetail(input: {
   }
 
   return {
-    historyId: buildHistoryId(lineNumber),
+    historyId: String(lineNumber),
     loggedAt: entry.loggedAt || "",
     eventType: entry.eventType,
     reviewActionId: entry.reviewActionId,
@@ -287,12 +225,6 @@ export async function getReviewHistoryDetail(input: {
     metadata: entry.metadata || {},
     metricsAnalysis: entry.metricsAnalysis || {},
     textDiff: archiveTextDiff(entry.original, entry.current),
-    changes: extractChanges(buildPreparedPayload({ reviewActionId: entry.reviewActionId, original: entry.original, current: entry.current, babelDiff: entry.babelDiff }).promptPacket),
-    reconstructedPrepared: buildPreparedPayload({
-      reviewActionId: entry.reviewActionId,
-      original: entry.original,
-      current: entry.current,
-      babelDiff: entry.babelDiff ?? null
-    })
+    changes: extractChanges(computeReviewMetrics(entry.original, entry.current, entry.reviewActionId, entry.babelDiff).promptPacket)
   };
 }
