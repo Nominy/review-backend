@@ -250,26 +250,16 @@
 
   function getAllTemplates() {
     return state.categories.flatMap((group) =>
-      group.templates.map((template) => ({
-        id: template.id,
-        title: template.title,
-        description: template.description,
-        reportTexts: Array.isArray(template.reportTexts)
-          ? template.reportTexts.map((item) => String(item))
-          : [],
-        priority: template.priority,
-        enabled: template.enabled,
-        category: group.category
-      }))
+      group.templates.map((template) => ({ ...template, category: group.category }))
     );
   }
 
-  function getTemplateById(id) {
+  function getTemplateById(id, categories = state.categories) {
     if (!id) {
       return null;
     }
 
-    for (const group of state.categories) {
+    for (const group of categories) {
       const template = group.templates.find((item) => item.id === id);
       if (template) {
         return {
@@ -292,21 +282,17 @@
     els.newTemplateBtn.disabled = unavailable;
     els.createForm.inert = unavailable;
     els.editForm.inert = unavailable;
-    if (els.stageDraftBtn) {
-      els.stageDraftBtn.disabled = unavailable || (!state.dirty && !state.formDirty);
-    }
-    if (els.templateStageState) {
-      els.templateStageState.textContent = state.stageConflict
-        ? "Published version changed · reload to resolve"
-        : state.formDirty
-          ? "Temporary template edits · not staged"
-          : state.dirty
-            ? "Temporary changes · not staged"
-            : state.staged
-              ? "Staged in this browser · ready to publish"
-              : "Published templates";
-      els.templateStageState.dataset.state = state.stageConflict ? "conflict" : state.formDirty || state.dirty ? "draft" : state.staged ? "staged" : "published";
-    }
+    els.stageDraftBtn.disabled = unavailable || (!state.dirty && !state.formDirty);
+    els.templateStageState.textContent = state.stageConflict
+      ? "Published version changed · reload to resolve"
+      : state.formDirty
+        ? "Temporary template edits · not staged"
+        : state.dirty
+          ? "Temporary changes · not staged"
+          : state.staged
+            ? "Staged in this browser · ready to publish"
+            : "Published templates";
+    els.templateStageState.dataset.state = state.stageConflict ? "conflict" : state.formDirty || state.dirty ? "draft" : state.staged ? "staged" : "published";
   }
 
   function notifyDraftChange() {
@@ -342,14 +328,14 @@
     updateDraftControls();
   }
 
-  function setEditMode(template) {
+  function setEditMode(category, template) {
     state.formDirty = false;
     state.selectedId = template.id;
     els.editorTitle.textContent = "Edit Template";
     els.createForm.classList.add("hidden");
     els.editForm.classList.remove("hidden");
     els.editId.value = template.id;
-    els.editCategory.value = template.category;
+    els.editCategory.value = category;
     els.editPriority.value = String(template.priority);
     els.editName.value = template.title;
     els.editDescription.value = template.description;
@@ -522,15 +508,7 @@
     if (state.selectedId) {
       const selected = getTemplateById(state.selectedId);
       if (selected) {
-        setEditMode({
-          category: selected.group.category,
-          id: selected.template.id,
-          title: selected.template.title,
-          description: selected.template.description,
-          reportTexts: selected.template.reportTexts,
-          priority: selected.template.priority,
-          enabled: selected.template.enabled
-        });
+        setEditMode(selected.group.category, selected.template);
       } else {
         setCreateMode();
       }
@@ -681,15 +659,7 @@
     group.templates.push(created);
     sortDraftTemplates();
     markDirty();
-    setEditMode({
-      category: category,
-      id: created.id,
-      title: created.title,
-      description: created.description,
-      reportTexts: created.reportTexts,
-      priority: created.priority,
-      enabled: created.enabled
-    });
+    setEditMode(category, created);
     setStatus("Added template " + id + " to the draft.", false);
   }
 
@@ -723,15 +693,7 @@
 
     sortDraftTemplates();
     markDirty();
-    setEditMode({
-      category: nextCategory,
-      id: found.template.id,
-      title: found.template.title,
-      description: found.template.description,
-      reportTexts: found.template.reportTexts,
-      priority: found.template.priority,
-      enabled: found.template.enabled
-    });
+    setEditMode(nextCategory, found.template);
     setStatus(
       found.group.category !== nextCategory
         ? "Moved " + id + " to " + nextCategory + " in the draft."
@@ -1006,17 +968,7 @@
       }
 
       const id = prefix + "." + slug;
-      let found = null;
-      for (const group of nextCategories) {
-        const template = group.templates.find((item) => item.id === id);
-        if (template) {
-          found = {
-            group: group,
-            template: template
-          };
-          break;
-        }
-      }
+      const found = getTemplateById(id, nextCategories);
 
       if (found) {
         found.template.title = name;
@@ -1044,21 +996,11 @@
     sortDraftTemplates();
     markDirty();
     renderList();
-    if (state.selectedId && !getTemplateById(state.selectedId)) {
-      setCreateMode();
+    const selected = getTemplateById(state.selectedId);
+    if (selected) {
+      setEditMode(selected.group.category, selected.template);
     } else if (state.selectedId) {
-      const selected = getTemplateById(state.selectedId);
-      if (selected) {
-        setEditMode({
-          category: selected.group.category,
-          id: selected.template.id,
-          title: selected.template.title,
-          description: selected.template.description,
-          reportTexts: selected.template.reportTexts,
-          priority: selected.template.priority,
-          enabled: selected.template.enabled
-        });
-      }
+      setCreateMode();
     }
     setStatus(
       "CSV import applied to draft. Created " +
@@ -1156,15 +1098,7 @@
     if (!preserveFormBeforeNavigation()) return;
     const found = getTemplateById(id);
     if (found) {
-      setEditMode({
-        category: found.group.category,
-        id: found.template.id,
-        title: found.template.title,
-        description: found.template.description,
-        reportTexts: found.template.reportTexts,
-        priority: found.template.priority,
-        enabled: found.template.enabled
-      });
+      setEditMode(found.group.category, found.template);
       if (event.type === "keydown") {
         const selectedCard = Array.from(els.templateList.querySelectorAll(".list-item")).find((card) => card.getAttribute("data-id") === id);
         if (selectedCard) selectedCard.focus({ preventScroll: true });
@@ -1206,11 +1140,9 @@
   els.saveDraftBtn.addEventListener("click", function () {
     saveDraft().catch(handleError);
   });
-  if (els.stageDraftBtn) {
-    els.stageDraftBtn.addEventListener("click", function () {
-      try { stageDraft(); } catch (error) { handleError(error); }
-    });
-  }
+  els.stageDraftBtn.addEventListener("click", function () {
+    try { stageDraft(); } catch (error) { handleError(error); }
+  });
   els.discardDraftBtn.addEventListener("click", function () {
     discardDraft().catch(handleError);
   });
@@ -1269,7 +1201,7 @@
     if (state.formDirty && !window.confirm("Discard the unapplied edits to this template? Changes already applied to your draft will be kept.")) return;
     const found = getTemplateById(state.selectedId);
     if (found) {
-      setEditMode({ category: found.group.category, ...found.template });
+      setEditMode(found.group.category, found.template);
       setStatus("Template form reset to the current draft. Other draft changes are kept.", false);
     }
   });
