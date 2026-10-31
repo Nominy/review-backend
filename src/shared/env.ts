@@ -65,6 +65,11 @@ export function booleanEnv(name: string, fallback = false): boolean {
   return value === "1" || value === "true" || value === "yes" || value === "on";
 }
 
+export function positiveIntegerEnv(name: string, fallback: number): number {
+  const parsed = Number((process.env[name] || "").trim());
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
 export function parseCorsOriginEnv(name: string): true | string[] {
   const raw = (process.env[name] || "").trim();
   if (!raw || raw === "*") return true;

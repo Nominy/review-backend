@@ -1,4 +1,5 @@
 import { isObject } from "./http";
+import { positiveIntegerEnv } from "./env";
 
 export type OpenRouterCacheControl = {
   type: "ephemeral";
@@ -55,16 +56,6 @@ export function shouldUseGeminiPromptCaching(model: string): boolean {
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const DEFAULT_OPENROUTER_CHAT_TIMEOUT_MS = 180_000;
-
-function parsePositiveIntegerEnv(name: string, defaultValue: number): number {
-  const raw = (process.env[name] || "").trim();
-  if (!raw) {
-    return defaultValue;
-  }
-
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : defaultValue;
-}
 
 function isTransientTransportError(error: unknown): boolean {
   if (error instanceof OpenRouterError) return error.retryable;
@@ -298,7 +289,7 @@ export async function requestOpenRouterChat(args: {
   serviceTier?: OpenRouterServiceTier;
   title: string;
 }): Promise<string> {
-  const timeoutMs = parsePositiveIntegerEnv("OPENROUTER_CHAT_TIMEOUT_MS", DEFAULT_OPENROUTER_CHAT_TIMEOUT_MS);
+  const timeoutMs = positiveIntegerEnv("OPENROUTER_CHAT_TIMEOUT_MS", DEFAULT_OPENROUTER_CHAT_TIMEOUT_MS);
   const controller = new AbortController();
   const timeoutError = new OpenRouterError(0, `OpenRouter request timed out after ${timeoutMs}ms`);
   const { promise: deadline, reject } = Promise.withResolvers<never>();

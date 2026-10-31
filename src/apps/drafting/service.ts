@@ -1,4 +1,5 @@
 import { config } from "../../config";
+import { getErrorMessage } from "../../shared/http";
 import { OpenRouterError } from "../../shared/openrouter-client";
 import {
   loadAudioCueTagSystem,
@@ -124,10 +125,6 @@ function appendMapValues<K, V>(map: Map<K, V[]>, key: K, values: V[] | undefined
   for (const value of values) {
     appendMapValue(map, key, value);
   }
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function validateAudioTiming(row: GenerateDraftRequest["rows"][number]): void {
@@ -424,7 +421,7 @@ async function prepareBatchedAudioInputs(args: {
         tasks.push({ track, row });
       }
     } catch (error) {
-      appendMapValue(errorsByRowId, row.rowId, errorMessage(error));
+      appendMapValue(errorsByRowId, row.rowId, getErrorMessage(error));
     }
   }
 
@@ -441,7 +438,7 @@ async function prepareBatchedAudioInputs(args: {
       appendMapValues(errorsByRowId, rowId, errors);
     }
   } catch (error) {
-    const message = errorMessage(error);
+    const message = getErrorMessage(error);
     for (const task of tasks) {
       appendMapValue(errorsByRowId, task.row.rowId, message);
     }

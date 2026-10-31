@@ -1,17 +1,14 @@
 import type { Elysia } from "elysia";
 import { isObject } from "../../shared/http";
+import { positiveIntegerEnv } from "../../shared/env";
 import { getOrStartDraftSession } from "./session-store";
 import { generateDraft } from "./service";
-import type {
-  AudioCueAudioTrackInput,
-  DraftingTranscriptRowInput,
-  GenerateDraftRequest
-} from "./types";
+import { assertModelOptions, parseRequestWithAudioTracks } from "./request-parsing";
+import type { AudioCueAudioTrackInput, DraftingTranscriptRowInput, GenerateDraftRequest } from "./types";
 
 type AnyElysia = Elysia<any, any, any, any, any, any, any>;
 const encoder = new TextEncoder();
 const DEFAULT_DRAFT_STREAM_KEEPALIVE_MS = 15_000;
-const SUPPORTED_REASONING_EFFORTS = new Set(["default", "none", "minimal", "low", "medium", "high", "xhigh"]);
 
 function toSseChunk(event: string, data: unknown): Uint8Array {
   return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -19,16 +16,6 @@ function toSseChunk(event: string, data: unknown): Uint8Array {
 
 function toSseCommentChunk(comment: string): Uint8Array {
   return encoder.encode(`: ${comment}\n\n`);
-}
-
-function parsePositiveIntegerEnv(name: string, defaultValue: number): number {
-  const raw = (process.env[name] || "").trim();
-  if (!raw) {
-    return defaultValue;
-  }
-
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : defaultValue;
 }
 
 function safeEnqueue(controller: ReadableStreamDefaultController<Uint8Array>, chunk: Uint8Array): boolean {
@@ -75,33 +62,7 @@ function assertGenerateDraftBody(body: unknown): asserts body is GenerateDraftRe
     throw new Error("rows must be a valid transcript row array.");
   }
 
-  if (typeof body.openRouterApiKey !== "string" || !body.openRouterApiKey.trim()) {
-    throw new Error("openRouterApiKey is required.");
-  }
-
-  if ("model" in body && body.model !== undefined && body.model !== null && typeof body.model !== "string") {
-    throw new Error("model must be a string when provided.");
-  }
-
-  if (
-    "serviceTier" in body &&
-    body.serviceTier !== undefined &&
-    body.serviceTier !== null &&
-    body.serviceTier !== "default" &&
-    body.serviceTier !== "flex" &&
-    body.serviceTier !== "priority"
-  ) {
-    throw new Error("serviceTier must be default, flex, or priority when provided.");
-  }
-
-  if (
-    "reasoningEffort" in body &&
-    body.reasoningEffort !== undefined &&
-    body.reasoningEffort !== null &&
-    (typeof body.reasoningEffort !== "string" || !SUPPORTED_REASONING_EFFORTS.has(body.reasoningEffort))
-  ) {
-    throw new Error("reasoningEffort must be default, none, minimal, low, medium, high, or xhigh when provided.");
-  }
+  assertModelOptions(body);
 
   if (
     "draftSessionId" in body &&
@@ -113,76 +74,8 @@ function assertGenerateDraftBody(body: unknown): asserts body is GenerateDraftRe
   }
 }
 
-type GenerateDraftParsedBody = {
-  request: GenerateDraftRequest;
-  audioTracks: AudioCueAudioTrackInput[];
-};
-
-function parseAudioTrackMeta(value: unknown): { speakerKey?: string; trackLabel?: string } {
-  const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
-  if (!isObject(parsed)) {
-    return {};
-  }
-
-  const speakerKey = typeof parsed.speakerKey === "string" ? parsed.speakerKey.trim() : "";
-  const trackLabel = typeof parsed.trackLabel === "string" ? parsed.trackLabel.trim() : "";
-  return {
-    ...(speakerKey ? { speakerKey } : {}),
-    ...(trackLabel ? { trackLabel } : {})
-  };
-}
-
-async function bodyToGenerateDraftRequest(body: unknown): Promise<GenerateDraftParsedBody> {
-  if (!isObject(body)) {
-    throw new Error("Body must be an object.");
-  }
-
-  if (!("payload" in body)) {
-    assertGenerateDraftBody(body);
-    return {
-      request: body,
-      audioTracks: []
-    };
-  }
-
-  const rawPayload = body.payload;
-  const payload = typeof rawPayload === "string" ? (JSON.parse(rawPayload) as unknown) : rawPayload;
-  assertGenerateDraftBody(payload);
-
-  const audioTracks: AudioCueAudioTrackInput[] = [];
-  const audioTrackMetaById = new Map<string, { speakerKey?: string; trackLabel?: string }>();
-  for (const [key, value] of Object.entries(body)) {
-    if (!key.startsWith("audioTrackMeta:")) {
-      continue;
-    }
-    const trackId = key.split(":").slice(1).join(":");
-    if (!trackId) {
-      continue;
-    }
-    audioTrackMetaById.set(trackId, parseAudioTrackMeta(value));
-  }
-
-  for (const [key, value] of Object.entries(body)) {
-    if (!key.startsWith("audioTrack:")) {
-      continue;
-    }
-    const values = Array.isArray(value) ? value : [value];
-    for (const item of values) {
-      if (!(item instanceof File)) {
-        continue;
-      }
-      const trackId = key.split(":").slice(1).join(":") || `audio-${audioTracks.length + 1}`;
-      const meta = audioTrackMetaById.get(trackId) || {};
-      audioTracks.push({
-        trackId,
-        ...meta,
-        fileName: item.name || `${key}.bin`,
-        mimeType: item.type || "application/octet-stream",
-        bytes: new Uint8Array(await item.arrayBuffer())
-      });
-    }
-  }
-
+async function bodyToGenerateDraftRequest(body: unknown) {
+  const { request: payload, audioTracks } = await parseRequestWithAudioTracks(body, assertGenerateDraftBody);
   if (process.env.DEBUG_AUDIO_CUES === "1") {
     console.log(
       "[draft] parsed request",
@@ -202,10 +95,7 @@ async function bodyToGenerateDraftRequest(body: unknown): Promise<GenerateDraftP
     );
   }
 
-  return {
-    request: payload,
-    audioTracks
-  };
+  return { request: payload, audioTracks };
 }
 
 function getErrorStatus(message: string): number {
@@ -275,7 +165,7 @@ export function registerDraftingRoutes(app: AnyElysia): AnyElysia {
             return;
           }
           streamOpen = safeEnqueue(controller, toSseCommentChunk("keepalive"));
-        }, parsePositiveIntegerEnv("DRAFT_STREAM_KEEPALIVE_MS", DEFAULT_DRAFT_STREAM_KEEPALIVE_MS));
+        }, positiveIntegerEnv("DRAFT_STREAM_KEEPALIVE_MS", DEFAULT_DRAFT_STREAM_KEEPALIVE_MS));
 
         try {
           const response = await getOrStartDraftSession(request, () =>

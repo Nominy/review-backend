@@ -1,3 +1,4 @@
+import { getErrorMessage } from "../../shared/http";
 import type { DraftingTranscriptRowInput, GenerateDraftRequest, GenerateDraftResponse } from "./types";
 
 type DraftSessionStatus = "running" | "done" | "error";
@@ -15,10 +16,6 @@ type DraftSession = {
 
 const DRAFT_SESSION_TTL_MS = 30 * 60 * 1000;
 const draftSessions = new Map<string, DraftSession>();
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function normalizeRowForFingerprint(row: DraftingTranscriptRowInput): DraftingTranscriptRowInput {
   return {
@@ -100,7 +97,7 @@ export function getOrStartDraftSession(
       },
       (error) => {
         session.status = "error";
-        session.error = errorMessage(error);
+        session.error = getErrorMessage(error);
         session.updatedAt = Date.now();
         throw error;
       }
