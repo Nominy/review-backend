@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { createApp } from "./app";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { createApp, MAX_JSON_REQUEST_BODY_BYTES } from "./app";
 import { clearDraftSessionsForTest } from "./apps/drafting/session-store";
+import { resetTemplateRegistryCache } from "./apps/review/template-registry";
 import { BACKEND_VERSION } from "./version";
 import { config } from "./config";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -436,6 +437,58 @@ describe("createApp", () => {
       expect(readFileSync(join(directory, "outside.json"), "utf8")).not.toContain("overwrite");
     } finally {
       config.reviewSessionsDir = previousDirectory;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("caps JSON bodies outside drafting so oversized payloads never reach the analytics log", async () => {
+    const logged = spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(join(tmpdir(), "review-body-limit-"));
+    const previousTemplates = process.env.TEMPLATE_REGISTRY_DIR;
+    process.env.TEMPLATE_REGISTRY_DIR = join(directory, "templates");
+    resetTemplateRegistryCache();
+    const state = (actionId: string, actionLevel: number) => ({
+      actionId, actionLevel, actionDecision: "", annotations: [], recordings: [], lintErrors: [], capturedAt: ""
+    });
+    const submission = { reviewActionId: "action-2", original: state("action-1", 1), current: state("action-2", 2) };
+    const oversized = JSON.stringify({ ...submission, metadata: { padding: "x".repeat(MAX_JSON_REQUEST_BODY_BYTES) } });
+    const app = createApp();
+    const post = (path: string, init: RequestInit) => app.handle(new Request(`http://localhost${path}`, {
+      method: "POST",
+      ...init,
+      headers: { "Content-Type": "application/json", ...init.headers }
+    }));
+    const submit = (init: RequestInit) => post("/api/trpc/transcriptions.submitTranscriptReviewAction", init);
+    try {
+      const buffered = await submit({ body: oversized });
+      expect(buffered.status).toBe(413);
+      expect((await buffered.json()).error).toContain("too large");
+      // A chunked upload has no Content-Length, so the cap must hold while streaming too.
+      const chunked = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(oversized));
+          controller.close();
+        }
+      });
+      expect((await submit({ body: chunked, duplex: "half" } as RequestInit)).status).toBe(413);
+      expect((await submit({ body: "{}", headers: { "Content-Length": String(MAX_JSON_REQUEST_BODY_BYTES + 1) } })).status).toBe(413);
+      expect(logged).not.toHaveBeenCalled();
+
+      const accepted = await submit({ body: JSON.stringify(submission) });
+      expect(accepted.status).toBe(200);
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect((await submit({ body: "{not json" })).status).toBe(400);
+      expect(await (await submit({})).json()).toEqual({ error: "Body must be an object." });
+
+      // Drafting requests carry audio and keep the larger server-wide body cap.
+      const draft = await post("/api/draft/generate", { body: JSON.stringify({ padding: "x".repeat(MAX_JSON_REQUEST_BODY_BYTES) }) });
+      expect(draft.status).toBe(400);
+      expect((await draft.json()).error).toContain("projectPreset");
+    } finally {
+      logged.mockRestore();
+      if (previousTemplates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
+      else process.env.TEMPLATE_REGISTRY_DIR = previousTemplates;
+      resetTemplateRegistryCache();
       rmSync(directory, { recursive: true, force: true });
     }
   });
