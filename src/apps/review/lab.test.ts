@@ -10,7 +10,7 @@ import { labPromptSettings, replayLabTask } from './lab-service';
 import { buildPreparedPayload } from './service';
 import { generateGrades } from "../grading/service";
 import { CATEGORIES } from './rules';
-import { listTemplatesLabData } from './template-admin';
+import { listTemplatesLabData, persistApprovedTemplateSuggestion, saveTemplatesLabDraft } from './template-admin';
 import { resetTemplateRegistryCache } from './template-registry';
 import { generateTemplateSuggestions } from './template-suggestion-engine';
 
@@ -209,4 +209,17 @@ it('keeps free-form template authoring on the separate writing model and chat pa
     expect(proposals).toEqual([]);
     expect(calls).toBe(1);
   } finally { globalThis.fetch = previousFetch; }
+});
+it('rejects a stale Lab save after an approved suggestion changed the same template file', async () => {
+  config.pendingTemplateProposalPath = join(directory, 'pending.json');
+  const stale = (await listTemplatesLabData()).categories;
+  const target = stale.find(group => group.category === 'Word Accuracy')!.templates[0];
+  const approved = await persistApprovedTemplateSuggestion({
+    queueId: 'q1', approvedAt: '', sessionId: 's1', reviewActionId: current.actionId,
+    proposal: { proposalId: 'q1', operation: 'update_template', category: 'Word Accuracy', targetTemplateId: target.id, title: 'Approved title', description: target.description, reportTexts: target.reportTexts, reason: '', sourceCardIds: [], decision: 'approved' }
+  });
+  expect(approved.touchedCategories).toEqual(['Word Accuracy']);
+  await expect(saveTemplatesLabDraft({ categories: stale })).rejects.toMatchObject({ statusCode: 409 });
+  const saved = (await listTemplatesLabData()).categories.find(group => group.category === 'Word Accuracy')!;
+  expect(saved.templates.find(template => template.id === target.id)!.title).toBe('Approved title');
 });

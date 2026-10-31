@@ -439,32 +439,12 @@ function applyPendingSuggestionsToDraftFiles(
   return files;
 }
 
-function findTouchedCategories(
-  currentFiles: TemplateFileWithMeta[],
-  nextFiles: TemplateFileWithMeta[]
-): Set<CategoryName> {
-  const touchedCategories = new Set<CategoryName>();
-
-  for (const category of CATEGORIES) {
-    const currentFile = findFileByCategory(currentFiles, category);
-    const nextFile = findFileByCategory(nextFiles, category);
-    const currentComparable = JSON.stringify({
-      category: currentFile.category,
-      defaultText: currentFile.defaultText,
-      templates: [...currentFile.templates].sort(sortTemplates)
-    });
-    const nextComparable = JSON.stringify({
-      category: nextFile.category,
-      defaultText: nextFile.defaultText,
-      templates: [...nextFile.templates].sort(sortTemplates)
-    });
-
-    if (currentComparable !== nextComparable) {
-      touchedCategories.add(category);
-    }
-  }
-
-  return touchedCategories;
+function comparableContent(file: Pick<TemplateFileWithMeta, "category" | "defaultText" | "templates">): string {
+  return JSON.stringify({
+    category: file.category,
+    defaultText: file.defaultText,
+    templates: [...file.templates].sort(sortTemplates)
+  });
 }
 
 export async function listTemplatesLabData(): Promise<{
@@ -508,7 +488,14 @@ export async function persistApprovedTemplateSuggestion(
     const nextFiles = normalizeTemplateFiles(
       applyPendingSuggestionsToDraftFiles(cloneTemplateFiles(), [item])
     );
-    const touchedCategories = findTouchedCategories(currentFiles, nextFiles);
+    const touchedCategories = new Set<CategoryName>();
+    for (const file of nextFiles) {
+      if (comparableContent(file) !== comparableContent(findFileByCategory(currentFiles, file.category))) {
+        touchedCategories.add(file.category);
+        // Lab drafts loaded before this approval must fail their optimistic version check.
+        file.version += 1;
+      }
+    }
     const registryVersion = touchedCategories.size
       ? writeTemplateFiles(nextFiles, touchedCategories)
       : getTemplateRegistry().registryVersion;
@@ -591,10 +578,7 @@ export async function saveTemplatesLabDraft(input: {
     try {
       for (const category of CATEGORIES) {
         const currentFile = findFileByCategory(diskFiles, category);
-        const submitted = submittedByCategory.get(category);
-        if (!submitted) {
-          throw new Error(`Missing category in save payload: ${category}`);
-        }
+        const submitted = submittedByCategory.get(category)!;
 
         if (submitted.fileVersion !== currentFile.version) {
           const error = new Error(
@@ -611,18 +595,7 @@ export async function saveTemplatesLabDraft(input: {
           templates: submitted.templates
         });
 
-        const currentComparable = JSON.stringify({
-          category: currentFile.category,
-          defaultText: currentFile.defaultText,
-          templates: [...currentFile.templates].sort(sortTemplates)
-        });
-        const nextComparable = JSON.stringify({
-          category: validated.category,
-          defaultText: validated.defaultText,
-          templates: [...validated.templates].sort(sortTemplates)
-        });
-
-        const changed = currentComparable !== nextComparable;
+        const changed = comparableContent(currentFile) !== comparableContent(validated);
         if (changed) {
           touchedCategories.add(category);
         }
