@@ -19,7 +19,7 @@ export interface GenerateDraftRequest {
   jobId: string;
   draftSessionId?: string;
   rows: DraftingTranscriptRowInput[];
-  openRouterApiKey?: string;
+  openRouterApiKey: string;
   model?: string;
   serviceTier?: OpenRouterServiceTier;
   reasoningEffort?: DraftReasoningEffort;
@@ -169,13 +169,7 @@ export interface ExamplePair {
   rationale: string;
 }
 
-export interface LoadedProjectPreset {
-  id: DraftingProjectPresetId;
-  version: string;
-  title: string;
-  sourceGuidePath: string;
-  constraints: string[];
-  rules: string[];
+export interface LoadedProjectPreset extends RulePackFile {
   examples: ExamplePair[];
 }
 
@@ -195,8 +189,8 @@ export interface RowValidationResult {
 }
 
 export interface RewriteRowDeps {
+  apiKey: string;
   systemPrompt: string;
-  preset: LoadedProjectPreset;
   model: string;
   serviceTier?: OpenRouterServiceTier;
   reasoningEffort?: OpenRouterReasoningEffort;

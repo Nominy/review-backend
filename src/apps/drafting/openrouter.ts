@@ -4,21 +4,13 @@ import {
   shouldUseGeminiPromptCaching,
   type OpenRouterContentPart
 } from "../../shared/openrouter-client";
-import type { RowRewriteContext, RewriteRowDeps } from "./types";
-import { buildUserPrompt } from "./prompt";
+import type { AudioCueClipInput, RowRewriteContext, RewriteRowDeps } from "./types";
+import { audioClipPromptLine, buildUserPrompt } from "./prompt";
 
-function stripCodeFences(content: string): string {
+export function stripCodeFences(content: string): string {
   const trimmed = content.trim();
   const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return fencedMatch ? fencedMatch[1].trim() : trimmed;
-}
-
-function tryParseJsonResponse(content: string): string {
-  const parsed = JSON.parse(content) as { rewrittenText?: unknown };
-  if (!parsed || typeof parsed.rewrittenText !== "string") {
-    throw new Error("Model response is not valid row rewrite JSON.");
-  }
-  return parsed.rewrittenText;
 }
 
 function tryRecoverSingleFieldResponse(content: string): string | null {
@@ -39,21 +31,15 @@ export function parseResponseText(content: string): string {
   const normalized = stripCodeFences(content);
 
   try {
-    return tryParseJsonResponse(normalized);
-  } catch (error) {
-    const recovered = tryRecoverSingleFieldResponse(normalized);
-    if (typeof recovered === "string") {
-      return recovered;
+    const parsed = JSON.parse(normalized) as { rewrittenText?: unknown } | null;
+    if (typeof parsed?.rewrittenText === "string") {
+      return parsed.rewrittenText;
     }
-
-    return normalized;
+  } catch {
+    // Not JSON: fall through to single-field recovery, then to the raw text.
   }
-}
 
-function audioClipPromptLine(clip: NonNullable<RowRewriteContext["audioClips"]>[number], index: number): string {
-  return `${index + 1}. trackId=${clip.trackId}${clip.speakerKey ? ` speakerKey=${clip.speakerKey}` : ""}${
-    clip.trackLabel ? ` trackLabel=${clip.trackLabel}` : ""
-  }`;
+  return tryRecoverSingleFieldResponse(normalized) ?? normalized;
 }
 
 function buildDynamicAudioPrompt(context: RowRewriteContext, fullPromptLines: string[]): string {
@@ -76,8 +62,9 @@ function buildCachedAudioPromptPrefix(context: RowRewriteContext, fullPromptLine
     .join("\n");
 }
 
-function buildAudioAttachments(context: RowRewriteContext): OpenRouterContentPart[] {
-  return (context.audioClips || []).flatMap((clip, index) => [
+/** Labels each clip and attaches its audio; shared by row rewrites and broker transcription. */
+export function buildAudioAttachments(clips: AudioCueClipInput[]): OpenRouterContentPart[] {
+  return clips.flatMap((clip, index) => [
     {
       type: "text" as const,
       text: `Audio clip ${index + 1}: trackId=${clip.trackId}${
@@ -100,18 +87,18 @@ function buildUserContent(context: RowRewriteContext, model: string): string | O
     return userPrompt;
   }
   if (!shouldUseGeminiPromptCaching(model)) {
-    return [{ type: "text", text: userPrompt }, ...buildAudioAttachments(context)];
+    return [{ type: "text", text: userPrompt }, ...buildAudioAttachments(context.audioClips)];
   }
   const userPromptLines = userPrompt.split("\n");
 
   return [
     buildCachedOpenRouterTextContent(buildCachedAudioPromptPrefix(context, userPromptLines)),
     { type: "text", text: buildDynamicAudioPrompt(context, userPromptLines) },
-    ...buildAudioAttachments(context)
+    ...buildAudioAttachments(context.audioClips)
   ];
 }
 
-function buildSystemContent(systemPrompt: string, model: string): string | OpenRouterContentPart[] {
+export function buildSystemContent(systemPrompt: string, model: string): string | OpenRouterContentPart[] {
   return shouldUseGeminiPromptCaching(model) ? [buildCachedOpenRouterTextContent(systemPrompt)] : systemPrompt;
 }
 
@@ -127,10 +114,7 @@ function deterministicRewrite(text: string): string {
   return next;
 }
 
-export async function rewriteRowWithModel(
-  context: RowRewriteContext,
-  deps: RewriteRowDeps & { apiKey: string }
-): Promise<string> {
+export async function rewriteRowWithModel(context: RowRewriteContext, deps: RewriteRowDeps): Promise<string> {
   if (deps.testMode) {
     return deterministicRewrite(context.currentRow.text);
   }
@@ -142,7 +126,6 @@ export async function rewriteRowWithModel(
       { role: "system", content: buildSystemContent(deps.systemPrompt, deps.model) },
       { role: "user", content: buildUserContent(context, deps.model) }
     ],
-    providerSort: "latency",
     reasoningEffort: deps.reasoningEffort,
     serviceTier: deps.serviceTier,
     temperature: 0.15,

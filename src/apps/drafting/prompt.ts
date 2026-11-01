@@ -1,4 +1,13 @@
-import type { LoadedProjectPreset, RowRewriteContext } from "./types";
+import type { AudioCueClipInput, LoadedProjectPreset, RowRewriteContext } from "./types";
+
+/** One numbered "Audio clips:" line; openrouter.ts matches these lines to keep them out of the cached prefix. */
+export function audioClipPromptLine(clip: AudioCueClipInput, index: number): string {
+  return `${index + 1}. trackId=${clip.trackId}${clip.speakerKey ? ` speakerKey=${clip.speakerKey}` : ""}${
+    clip.trackLabel ? ` trackLabel=${clip.trackLabel}` : ""
+  }${clip.clipStartSeconds !== undefined ? ` clipStartSeconds=${clip.clipStartSeconds}` : ""}${
+    clip.clipEndSeconds !== undefined ? ` clipEndSeconds=${clip.clipEndSeconds}` : ""
+  }`;
+}
 
 export function buildSystemPrompt(preset: LoadedProjectPreset): string {
   const exampleLines = preset.examples
@@ -62,13 +71,7 @@ export function buildUserPrompt(context: RowRewriteContext): string {
       "- Separate laughter plus laughing speech: [смешок] <смех-в-речи> Это смешно. </смех-в-речи> [смех]",
       "- Number reading, not an audio cue: 12 {СКАЗ: двенадцать}",
       "Audio clips:",
-      ...context.audioClips.map((clip, index) =>
-        `${index + 1}. trackId=${clip.trackId}${clip.speakerKey ? ` speakerKey=${clip.speakerKey}` : ""}${
-          clip.trackLabel ? ` trackLabel=${clip.trackLabel}` : ""
-        }${clip.clipStartSeconds !== undefined ? ` clipStartSeconds=${clip.clipStartSeconds}` : ""}${
-          clip.clipEndSeconds !== undefined ? ` clipEndSeconds=${clip.clipEndSeconds}` : ""
-        }`
-      ),
+      ...context.audioClips.map(audioClipPromptLine),
       "",
       "Audio tag system:",
       context.tagSystem || "(not supplied)"

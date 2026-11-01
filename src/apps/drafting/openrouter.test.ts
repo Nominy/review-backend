@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseResponseText, rewriteRowWithModel } from "./openrouter";
-import type { LoadedProjectPreset, RowRewriteContext, RewriteRowDeps } from "./types";
+import type { RowRewriteContext, RewriteRowDeps } from "./types";
 
 const originalFetch = globalThis.fetch;
 
@@ -8,20 +8,9 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-const preset: LoadedProjectPreset = {
-  id: "ru-gold-2sp-v1",
-  version: "test",
-  title: "Test",
-  sourceGuidePath: "test.csv",
-  constraints: [],
-  rules: [],
-  examples: []
-};
-
-const deps: RewriteRowDeps & { apiKey: string } = {
+const deps: RewriteRowDeps = {
   apiKey: "sk-or-test",
   model: "google/gemini-3-flash-preview",
-  preset,
   systemPrompt: "system",
   testMode: false
 };
@@ -208,6 +197,36 @@ describe("rewriteRowWithModel", () => {
     expect(cachedTextParts[0].text).not.toContain("trackId=lane-1");
     expect(userContent.some((part) => part.type === "input_audio")).toBe(true);
     expect(JSON.stringify(userContent.at(-1))).not.toContain("cache_control");
+  });
+
+  test("keeps timed audio clip lines out of the cached Gemini prompt prefix", async () => {
+    type TextPart = { text?: string; cache_control?: unknown };
+    let postedBody: { messages: Array<{ content: TextPart[] }> } | undefined;
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      postedBody = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ choices: [{ message: { content: "Privet." } }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    }) as unknown as typeof fetch;
+
+    await rewriteRowWithModel(
+      {
+        currentRow: { rowId: "r1", speakerKey: "Speaker 1", startSeconds: 1, endSeconds: 2, text: "privet", index: 0 },
+        tagSystem: "[smekh]",
+        audioClips: [
+          { trackId: "lane-1", clipStartSeconds: 0, clipEndSeconds: 3, truncatedAtEnd: false, format: "wav", base64: "AAAA" }
+        ]
+      },
+      deps
+    );
+
+    const userContent = postedBody!.messages[1]!.content;
+    const cachedText = userContent.find((part) => part.cache_control)?.text;
+    const dynamicText = userContent[1]?.text;
+
+    expect(cachedText).not.toContain("trackId=lane-1");
+    expect(dynamicText).toContain("1. trackId=lane-1 clipStartSeconds=0 clipEndSeconds=3");
   });
 
   test("passes the selected service tier into OpenRouter requests", async () => {

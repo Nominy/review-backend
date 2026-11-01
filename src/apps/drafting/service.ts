@@ -481,7 +481,6 @@ export async function generateDraft(
       rewriteRowWithModel(context, {
         apiKey,
         model,
-        preset,
         reasoningEffort,
         serviceTier,
         systemPrompt,
