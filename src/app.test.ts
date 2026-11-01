@@ -282,6 +282,8 @@ describe("createApp", () => {
       );
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("text/event-stream");
+      // The production nginx proxy buffers responses by default, which would hold rows back.
+      expect(response.headers.get("x-accel-buffering")).toBe("no");
       reader = response.body!.getReader();
       const first = await reader.read();
       let text = new TextDecoder().decode(first.value);
