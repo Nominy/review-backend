@@ -2,28 +2,26 @@ import { config } from "../../config";
 import { getErrorMessage } from "../../shared/http";
 import { OpenRouterError } from "../../shared/openrouter-client";
 import {
+  appendMapValue,
   loadAudioCueTagSystem,
   normalizeSpeakerKey,
   selectAudioTracksForRow,
-  sliceAudioTrackForRow,
   sliceAudioTracksForRows,
   type SliceAudioArgs,
   type SliceAudioBatchArgs,
-  type SliceAudioBatchResult,
-  type SliceAudioBatchTask
+  type SliceAudioBatchResult
 } from "./audio-cues";
 import { rewriteRowWithModel } from "./openrouter";
 import { buildSystemPrompt } from "./prompt";
-import { getProjectPresetOrThrow } from "./project-presets";
-import { resolveServiceTier } from "./request-parsing";
+import { loadProjectPreset } from "./project-presets";
+import { resolveModel, resolveReasoningEffort, resolveServiceTier } from "./request-parsing";
 import type {
   AudioCueAudioTrackInput,
-  AudioCueClipInput,
+  DraftingTranscriptRowInput,
   DraftRowResult,
   DraftSummary,
   GenerateDraftRequest,
   GenerateDraftResponse,
-  OpenRouterReasoningEffort,
   RowRewriteContext
 } from "./types";
 import { validateRewrittenRow } from "./validators";
@@ -31,12 +29,8 @@ import { validateRewrittenRow } from "./validators";
 type GenerateDraftDeps = {
   rewriteRow?: (context: RowRewriteContext) => Promise<string>;
   audioTracks?: AudioCueAudioTrackInput[];
-  sliceAudio?: (args: SliceAudioArgs) => Promise<AudioCueClipInput>;
   sliceAudioBatch?: (args: SliceAudioBatchArgs) => Promise<SliceAudioBatchResult>;
-  loadTagSystem?: () => Promise<string>;
-  model?: string;
   testMode?: boolean;
-  apiKey?: string;
   maxAttemptsPerRow?: number;
   rowConcurrency?: number;
   onRowComplete?: (args: {
@@ -46,6 +40,17 @@ type GenerateDraftDeps = {
     summary: DraftSummary;
   }) => void | Promise<void>;
 };
+
+type RowNeighbors = {
+  previousRow?: DraftingTranscriptRowInput;
+  nextRow?: DraftingTranscriptRowInput;
+};
+
+const TEMPORAL_PUNCTUATION_CLEANUP = "temporal_punctuation_cleanup";
+/** Whitespace and [..]/<..>/{..} tags that may trail a row's final punctuation. */
+const TRAILING_TAGS = String.raw`(?:\s|\[[^[\]\r\n]+\]|<[^<>\r\n]+>|\{[^{}\r\n]+\})*`;
+const DUPLICATED_TERMINAL_PUNCTUATION = new RegExp(`,([.!?])(${TRAILING_TAGS})$`, "u");
+const TERMINAL_COMMA = new RegExp(`,(${TRAILING_TAGS})$`, "u");
 
 function summarizeDraftRows(draftRows: DraftRowResult[]): DraftSummary {
   const anomalyCounts: Record<string, number> = {};
@@ -76,87 +81,30 @@ function summarizeDraftRows(draftRows: DraftRowResult[]): DraftSummary {
   };
 }
 
-function summarizeCompletedDraftRows(draftRows: Array<DraftRowResult | undefined>): DraftSummary {
-  return summarizeDraftRows(draftRows.filter((row): row is DraftRowResult => Boolean(row)));
-}
-
 async function rewriteRowWithRetry(
   rewriteRow: (context: RowRewriteContext) => Promise<string>,
   context: RowRewriteContext,
   maxAttempts: number
 ): Promise<string> {
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  for (let attempt = 1; ; attempt += 1) {
     try {
       return await rewriteRow(context);
     } catch (error) {
-      lastError = error;
       if ((error instanceof OpenRouterError && !error.retryable) || attempt >= maxAttempts) {
         throw error;
       }
     }
   }
-
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
-function audioWarning(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return `audio_input_error:${message}`;
-}
-
-function appendAudioClipWarnings(audioWarnings: string[], audioClips: AudioCueClipInput[] | undefined): void {
-  if (audioClips?.some((clip) => clip.truncatedAtEnd)) {
-    audioWarnings.push("audio_truncated_at_end");
-  }
-}
-
-function appendMapValue<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const current = map.get(key) || [];
-  current.push(value);
-  map.set(key, current);
-}
-
-function appendMapValues<K, V>(map: Map<K, V[]>, key: K, values: V[] | undefined): void {
-  if (!values?.length) {
-    return;
-  }
-
-  for (const value of values) {
-    appendMapValue(map, key, value);
-  }
-}
-
-function validateAudioTiming(row: GenerateDraftRequest["rows"][number]): void {
-  if (row.startSeconds === null || row.endSeconds === null || row.endSeconds <= row.startSeconds) {
-    throw new Error("missing_row_timing");
-  }
-}
-
-function normalizeReasoningEffort(value: GenerateDraftRequest["reasoningEffort"]): OpenRouterReasoningEffort | undefined {
-  if (value === "default") {
-    return undefined;
-  }
-
-  return value === "none" ||
-    value === "minimal" ||
-    value === "low" ||
-    value === "medium" ||
-    value === "high" ||
-    value === "xhigh"
-    ? value
-    : "low";
-}
-
+/** Selected lanes for the row, keeping one lane per speaker when the capture produced duplicates. */
 function uniqueSelectedAudioTracks(
   audioTracks: AudioCueAudioTrackInput[],
-  row: GenerateDraftRequest["rows"][number]
+  row: DraftingTranscriptRowInput
 ): AudioCueAudioTrackInput[] {
-  const selectedTracks = selectAudioTracksForRow(audioTracks, row);
   const seenTrackKeys = new Set<string>();
 
-  return selectedTracks.filter((track) => {
+  return selectAudioTracksForRow(audioTracks, row).filter((track) => {
     const trackKey =
       normalizeSpeakerKey(track.speakerKey) ||
       normalizeSpeakerKey(track.trackLabel) ||
@@ -171,13 +119,6 @@ function uniqueSelectedAudioTracks(
     seenTrackKeys.add(trackKey);
     return true;
   });
-}
-
-function normalizeConcurrency(value: number | undefined, defaultConcurrency: number): number {
-  if (value === undefined || !Number.isFinite(value)) {
-    return Math.max(1, defaultConcurrency);
-  }
-  return Math.max(1, Math.floor(value));
 }
 
 async function runWithConcurrency<T>(
@@ -206,15 +147,7 @@ async function runWithConcurrency<T>(
   );
 }
 
-type RowNeighbors = {
-  previousRow?: GenerateDraftRequest["rows"][number];
-  nextRow?: GenerateDraftRequest["rows"][number];
-};
-
-function compareRowsByTime(
-  left: GenerateDraftRequest["rows"][number],
-  right: GenerateDraftRequest["rows"][number]
-): number {
+function compareRowsByTime(left: DraftingTranscriptRowInput, right: DraftingTranscriptRowInput): number {
   const leftStart = left.startSeconds;
   const rightStart = right.startSeconds;
   if (leftStart !== null && rightStart !== null && leftStart !== rightStart) {
@@ -229,18 +162,14 @@ function compareRowsByTime(
   return left.index - right.index;
 }
 
-function buildRowNeighbors(rows: GenerateDraftRequest["rows"]): Map<GenerateDraftRequest["rows"][number], RowNeighbors> {
-  const rowsBySpeaker = new Map<string, GenerateDraftRequest["rows"]>();
+/** Chronological previous/next rows of the same speaker. */
+function buildRowNeighbors(rows: DraftingTranscriptRowInput[]): Map<DraftingTranscriptRowInput, RowNeighbors> {
+  const rowsBySpeaker = new Map<string, DraftingTranscriptRowInput[]>();
   for (const row of rows) {
-    const speakerRows = rowsBySpeaker.get(row.speakerKey);
-    if (speakerRows) {
-      speakerRows.push(row);
-    } else {
-      rowsBySpeaker.set(row.speakerKey, [row]);
-    }
+    appendMapValue(rowsBySpeaker, row.speakerKey, row);
   }
 
-  const neighbors = new Map<GenerateDraftRequest["rows"][number], RowNeighbors>();
+  const neighbors = new Map<DraftingTranscriptRowInput, RowNeighbors>();
   for (const speakerRows of rowsBySpeaker.values()) {
     speakerRows.sort(compareRowsByTime);
     for (let index = 0; index < speakerRows.length; index += 1) {
@@ -299,14 +228,10 @@ function trailingVisibleContentEnd(text: string): number {
   return end;
 }
 
-function previousRowEndsWithDoubleDash(previousText: string | undefined): boolean {
-  if (!previousText) {
-    return false;
-  }
-  const end = trailingVisibleContentEnd(previousText);
-  return previousText.slice(0, end).endsWith("--");
-}
-
+/**
+ * Drops a leading ellipsis (re-adding "..." only for a legal continuation) and turns every other
+ * ellipsis into a "--" cut marker, so no "..." can survive past the visible row start.
+ */
 function stripIllegalEllipses(text: string, allowLeadingContinuation: boolean): string {
   const leadingOffset = leadingVisibleContentOffset(text);
   const head = text.slice(0, leadingOffset);
@@ -331,33 +256,24 @@ function stripIllegalEllipses(text: string, allowLeadingContinuation: boolean): 
   return head + leadingPrefix + body;
 }
 
+function gapSeconds(earlierEnd: number | null | undefined, laterStart: number | null | undefined): number | null {
+  return typeof earlierEnd === "number" && typeof laterStart === "number" ? laterStart - earlierEnd : null;
+}
+
 function stabilizeTemporalPunctuation(
   text: string,
-  currentRow: GenerateDraftRequest["rows"][number],
+  currentRow: DraftingTranscriptRowInput,
   neighbors: RowNeighbors
 ): { text: string; changed: boolean } {
-  let stabilized = text;
-  const previousGap =
-    neighbors.previousRow?.endSeconds !== null &&
-    neighbors.previousRow?.endSeconds !== undefined &&
-    currentRow.startSeconds !== null
-      ? currentRow.startSeconds - neighbors.previousRow.endSeconds
-      : null;
+  const previousGap = gapSeconds(neighbors.previousRow?.endSeconds, currentRow.startSeconds);
+  const previousText = neighbors.previousRow?.text ?? "";
   const allowLeadingContinuation =
     previousGap !== null &&
     previousGap <= 1 &&
-    previousRowEndsWithDoubleDash(neighbors.previousRow?.text);
-  stabilized = stripIllegalEllipses(stabilized, allowLeadingContinuation);
+    previousText.slice(0, trailingVisibleContentEnd(previousText)).endsWith("--");
+  let stabilized = stripIllegalEllipses(text, allowLeadingContinuation);
 
-  const leadingOffset = leadingVisibleContentOffset(stabilized);
-  if (previousGap !== null && previousGap > 1 && stabilized.startsWith("...", leadingOffset)) {
-    const suffixOffset = leadingOffset + 3 + (stabilized[leadingOffset + 3] === " " ? 1 : 0);
-    stabilized = stabilized.slice(0, leadingOffset) + stabilized.slice(suffixOffset);
-  }
-
-  const duplicatedTerminalPunctuation = stabilized.match(
-    /,([.!?])((?:\s|\[[^[\]\r\n]+\]|<[^<>\r\n]+>|\{[^{}\r\n]+\})*)$/u
-  );
+  const duplicatedTerminalPunctuation = stabilized.match(DUPLICATED_TERMINAL_PUNCTUATION);
   if (duplicatedTerminalPunctuation?.index !== undefined) {
     stabilized =
       stabilized.slice(0, duplicatedTerminalPunctuation.index) +
@@ -365,15 +281,10 @@ function stabilizeTemporalPunctuation(
       duplicatedTerminalPunctuation[2];
   }
 
-  const nextGap =
-    neighbors.nextRow?.startSeconds !== null &&
-    neighbors.nextRow?.startSeconds !== undefined &&
-    currentRow.endSeconds !== null
-      ? neighbors.nextRow.startSeconds - currentRow.endSeconds
-      : null;
+  const nextGap = gapSeconds(currentRow.endSeconds, neighbors.nextRow?.startSeconds);
   const closesBeforeLongGap = neighbors.nextRow === undefined || (nextGap !== null && nextGap > 1);
   if (closesBeforeLongGap) {
-    const terminalComma = stabilized.match(/,((?:\s|\[[^[\]\r\n]+\]|<[^<>\r\n]+>|\{[^{}\r\n]+\})*)$/u);
+    const terminalComma = stabilized.match(TERMINAL_COMMA);
     if (terminalComma?.index !== undefined) {
       stabilized = stabilized.slice(0, terminalComma.index) + "." + stabilized.slice(terminalComma.index + 1);
     }
@@ -382,207 +293,151 @@ function stabilizeTemporalPunctuation(
   return { text: stabilized, changed: stabilized !== text };
 }
 
-
-async function prepareBatchedAudioInputs(args: {
-  rows: GenerateDraftRequest["rows"];
-  audioTracks: AudioCueAudioTrackInput[];
-  sliceAudioBatch: (args: SliceAudioBatchArgs) => Promise<SliceAudioBatchResult>;
-}): Promise<SliceAudioBatchResult> {
-  const tasks: SliceAudioBatchTask[] = [];
-  const clipsByRowId = new Map<string, AudioCueClipInput[]>();
+/** Plans every row's lane clips up front and slices them in one batch; row problems become per-row errors. */
+async function prepareBatchedAudioInputs(
+  rows: DraftingTranscriptRowInput[],
+  audioTracks: AudioCueAudioTrackInput[],
+  sliceAudioBatch: (args: SliceAudioBatchArgs) => Promise<SliceAudioBatchResult>
+): Promise<SliceAudioBatchResult> {
+  const tasks: SliceAudioArgs[] = [];
   const errorsByRowId = new Map<string, string[]>();
 
-  for (const row of args.rows) {
-    try {
-      validateAudioTiming(row);
-      const selectedTracks = uniqueSelectedAudioTracks(args.audioTracks, row);
-      if (!selectedTracks.length) {
-        throw new Error(`missing_speaker_audio:${row.speakerKey}`);
-      }
-
-      for (const track of selectedTracks) {
-        tasks.push({ track, row });
-      }
-    } catch (error) {
-      appendMapValue(errorsByRowId, row.rowId, getErrorMessage(error));
+  for (const row of rows) {
+    if (row.startSeconds === null || row.endSeconds === null || row.endSeconds <= row.startSeconds) {
+      appendMapValue(errorsByRowId, row.rowId, "missing_row_timing");
+      continue;
+    }
+    const selectedTracks = uniqueSelectedAudioTracks(audioTracks, row);
+    if (!selectedTracks.length) {
+      appendMapValue(errorsByRowId, row.rowId, `missing_speaker_audio:${row.speakerKey}`);
+      continue;
+    }
+    for (const track of selectedTracks) {
+      tasks.push({ track, row });
     }
   }
 
   if (!tasks.length) {
-    return { clipsByRowId, errorsByRowId };
+    return { clipsByRowId: new Map(), errorsByRowId };
   }
 
   try {
-    const batchResult = await args.sliceAudioBatch({ tasks });
-    for (const [rowId, clips] of batchResult.clipsByRowId) {
-      appendMapValues(clipsByRowId, rowId, clips);
-    }
+    const batchResult = await sliceAudioBatch({ tasks });
     for (const [rowId, errors] of batchResult.errorsByRowId) {
-      appendMapValues(errorsByRowId, rowId, errors);
+      for (const error of errors) {
+        appendMapValue(errorsByRowId, rowId, error);
+      }
     }
+    return { clipsByRowId: batchResult.clipsByRowId, errorsByRowId };
   } catch (error) {
     const message = getErrorMessage(error);
     for (const task of tasks) {
       appendMapValue(errorsByRowId, task.row.rowId, message);
     }
+    return { clipsByRowId: new Map(), errorsByRowId };
   }
-
-  return { clipsByRowId, errorsByRowId };
 }
 
 export async function generateDraft(
   request: GenerateDraftRequest,
   deps: GenerateDraftDeps = {}
 ): Promise<GenerateDraftResponse> {
-  const preset = getProjectPresetOrThrow(request.projectPreset);
-  const requestedModel = typeof request.model === "string" ? request.model.trim() : "";
-  const model = deps.model || requestedModel || config.openRouterModel;
+  const preset = loadProjectPreset(request.projectPreset);
+  const model = resolveModel(request.model);
   const testMode = deps.testMode ?? config.openRouterTestMode;
-  const systemPrompt = buildSystemPrompt(preset);
-  const requestedApiKey = typeof request.openRouterApiKey === "string" ? request.openRouterApiKey.trim() : "";
-  const apiKey = deps.apiKey ?? requestedApiKey;
-  const serviceTier = resolveServiceTier(request.serviceTier);
-  const reasoningEffort = normalizeReasoningEffort(request.reasoningEffort);
-
-  if (!deps.rewriteRow && !testMode && !apiKey) {
-    throw new Error("openRouterApiKey is required.");
-  }
+  const rewriteRowDeps = {
+    apiKey: request.openRouterApiKey.trim(),
+    model,
+    reasoningEffort: resolveReasoningEffort(request.reasoningEffort, "low"),
+    serviceTier: resolveServiceTier(request.serviceTier),
+    systemPrompt: buildSystemPrompt(preset),
+    testMode
+  };
+  const rewriteRow = deps.rewriteRow ?? ((context: RowRewriteContext) => rewriteRowWithModel(context, rewriteRowDeps));
 
   const audioTracks = deps.audioTracks ?? [];
-  const shouldUseAudio = audioTracks.length > 0;
-
-  const tagSystem = shouldUseAudio ? await (deps.loadTagSystem ?? loadAudioCueTagSystem)() : undefined;
-  const sliceAudio = deps.sliceAudio ?? sliceAudioTrackForRow;
-  const useBatchedAudioSlicing = shouldUseAudio && !deps.sliceAudio;
-  const batchedAudio = useBatchedAudioSlicing
-    ? await prepareBatchedAudioInputs({
-        rows: request.rows,
-        audioTracks,
-        sliceAudioBatch: deps.sliceAudioBatch ?? sliceAudioTracksForRows
-      })
+  const tagSystem = audioTracks.length ? await loadAudioCueTagSystem() : undefined;
+  const audio = audioTracks.length
+    ? await prepareBatchedAudioInputs(request.rows, audioTracks, deps.sliceAudioBatch ?? sliceAudioTracksForRows)
     : undefined;
 
-  const rewriteRow =
-    deps.rewriteRow ||
-    ((context: RowRewriteContext) =>
-      rewriteRowWithModel(context, {
-        apiKey,
-        model,
-        reasoningEffort,
-        serviceTier,
-        systemPrompt,
-        testMode
-      }));
   const maxAttemptsPerRow = Math.max(1, deps.maxAttemptsPerRow ?? 2);
-  const envRowConcurrency = process.env.DRAFT_ROW_CONCURRENCY ? Number(process.env.DRAFT_ROW_CONCURRENCY) : undefined;
-  const rowConcurrency = normalizeConcurrency(deps.rowConcurrency ?? envRowConcurrency, request.rows.length);
+  const requestedConcurrency = deps.rowConcurrency ?? Number(process.env.DRAFT_ROW_CONCURRENCY || NaN);
+  const rowConcurrency = Number.isFinite(requestedConcurrency)
+    ? Math.max(1, Math.floor(requestedConcurrency))
+    : request.rows.length;
   const neighborsByRow = buildRowNeighbors(request.rows);
 
   const draftRows: Array<DraftRowResult | undefined> = new Array(request.rows.length);
+  const completedDraftRows = () => draftRows.filter((row): row is DraftRowResult => row !== undefined);
   let completedRowCount = 0;
 
   await runWithConcurrency(request.rows, rowConcurrency, async (currentRow, index, isStopped) => {
-    const audioWarnings: string[] = [];
-    let audioClips: AudioCueClipInput[] | undefined;
-
-    if (shouldUseAudio) {
-      try {
-        if (batchedAudio) {
-          audioWarnings.push(...(batchedAudio.errorsByRowId.get(currentRow.rowId) || []).map(audioWarning));
-          audioClips = batchedAudio.clipsByRowId.get(currentRow.rowId);
-          appendAudioClipWarnings(audioWarnings, audioClips);
-        } else {
-          validateAudioTiming(currentRow);
-          const selectedTracks = uniqueSelectedAudioTracks(audioTracks, currentRow);
-          if (!selectedTracks.length) {
-            throw new Error(`missing_speaker_audio:${currentRow.speakerKey}`);
-          }
-          audioClips = await Promise.all(
-            selectedTracks.map(async (track) => {
-              const clip = await sliceAudio({
-                track,
-                row: currentRow
-              });
-              return {
-                ...clip,
-                trackId: track.trackId,
-                speakerKey: track.speakerKey,
-                trackLabel: track.trackLabel
-              };
-            })
-          );
-          appendAudioClipWarnings(audioWarnings, audioClips);
-        }
-      } catch (error) {
-        audioWarnings.push(audioWarning(error));
-      }
-    }
-
+    const audioClips = audio?.clipsByRowId.get(currentRow.rowId);
+    const audioWarnings = [
+      ...(audio?.errorsByRowId.get(currentRow.rowId) ?? []).map((message) => `audio_input_error:${message}`),
+      ...(audioClips?.some((clip) => clip.truncatedAtEnd) ? ["audio_truncated_at_end"] : [])
+    ];
     const neighbors = neighborsByRow.get(currentRow) ?? {};
     const context: RowRewriteContext = {
       currentRow,
       ...neighbors,
       ...(audioClips?.length ? { audioClips, tagSystem } : {})
     };
-    const originalRow = context.currentRow;
 
-    let candidate = originalRow.text;
-    let rowResult: DraftRowResult | undefined;
-    try {
-      candidate = await rewriteRowWithRetry(rewriteRow, context, maxAttemptsPerRow);
-    } catch (error) {
-      if (error instanceof OpenRouterError && !error.retryable) {
-        throw error;
+    const rowResult = await rewriteRowWithRetry(rewriteRow, context, maxAttemptsPerRow).then(
+      (candidate): DraftRowResult => {
+        const stabilized = stabilizeTemporalPunctuation(candidate, currentRow, neighbors);
+        const validation = validateRewrittenRow(currentRow.text, stabilized.text);
+        return {
+          rowId: currentRow.rowId,
+          rewrittenText: validation.acceptedText,
+          status: validation.status,
+          warnings: [
+            ...validation.warnings,
+            ...(stabilized.changed ? [TEMPORAL_PUNCTUATION_CLEANUP] : []),
+            ...audioWarnings
+          ]
+        };
+      },
+      (error: unknown): DraftRowResult => {
+        if (error instanceof OpenRouterError && !error.retryable) {
+          throw error;
+        }
+        // The model failed for this row only; keep the deterministic punctuation cleanup of the source text.
+        const fallback = stabilizeTemporalPunctuation(currentRow.text, currentRow, neighbors);
+        return {
+          rowId: currentRow.rowId,
+          rewrittenText: fallback.text,
+          status: fallback.changed ? "rewritten" : "failed",
+          warnings: [
+            "rewrite_error",
+            getErrorMessage(error),
+            ...(fallback.changed ? [TEMPORAL_PUNCTUATION_CLEANUP] : []),
+            ...audioWarnings
+          ]
+        };
       }
-      const fallback = stabilizeTemporalPunctuation(originalRow.text, originalRow, neighbors);
-      rowResult = {
-        rowId: originalRow.rowId,
-        rewrittenText: fallback.text,
-        status: fallback.changed ? "rewritten" : "failed",
-        warnings: [
-          "rewrite_error",
-          error instanceof Error ? error.message : String(error),
-          ...(fallback.changed ? ["temporal_punctuation_cleanup"] : []),
-          ...audioWarnings
-        ]
-      };
-    }
+    );
 
     if (isStopped()) {
       return;
     }
 
-    if (!rowResult) {
-      const stabilized = stabilizeTemporalPunctuation(candidate, originalRow, neighbors);
-      const validation = validateRewrittenRow(originalRow.text, stabilized.text);
-      rowResult = {
-        rowId: originalRow.rowId,
-        rewrittenText: validation.acceptedText,
-        status: validation.status,
-        warnings: [
-          ...validation.warnings,
-          ...(stabilized.changed ? ["temporal_punctuation_cleanup"] : []),
-          ...audioWarnings
-        ]
-      };
-    }
     draftRows[index] = rowResult;
     completedRowCount += 1;
-    if (deps.onRowComplete) {
-      await deps.onRowComplete({
-        row: rowResult,
-        completedRows: completedRowCount,
-        totalRows: request.rows.length,
-        summary: summarizeCompletedDraftRows(draftRows)
-      });
-    }
+    await deps.onRowComplete?.({
+      row: rowResult,
+      completedRows: completedRowCount,
+      totalRows: request.rows.length,
+      summary: summarizeDraftRows(completedDraftRows())
+    });
   });
 
-  const completedDraftRows = draftRows.filter((row): row is DraftRowResult => Boolean(row));
-
+  const finalRows = completedDraftRows();
   return {
-    draftRows: completedDraftRows,
-    summary: summarizeDraftRows(completedDraftRows),
+    draftRows: finalRows,
+    summary: summarizeDraftRows(finalRows),
     generationMeta: {
       model: testMode ? `${model}:test-mode` : model,
       rulePackVersion: preset.version,

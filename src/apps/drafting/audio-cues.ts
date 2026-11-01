@@ -23,10 +23,8 @@ export type SliceAudioArgs = {
   row: DraftingTranscriptRowInput;
 };
 
-export type SliceAudioBatchTask = SliceAudioArgs;
-
 export type SliceAudioBatchArgs = {
-  tasks: SliceAudioBatchTask[];
+  tasks: SliceAudioArgs[];
 };
 
 export type SliceAudioBatchResult = {
@@ -34,14 +32,16 @@ export type SliceAudioBatchResult = {
   errorsByRowId: Map<string, string[]>;
 };
 
-export type AudioCueBatchSlice = {
+type AudioSliceRange = {
+  start: number;
+  duration: number;
+  truncatedAtEnd: boolean;
+};
+
+type AudioCueBatchSlice = {
   row: DraftingTranscriptRowInput;
   outputPath: string;
-  range: {
-    start: number;
-    duration: number;
-    truncatedAtEnd: boolean;
-  };
+  range: AudioSliceRange;
 };
 
 let cachedTagSystem: string | null = null;
@@ -53,77 +53,54 @@ export async function loadAudioCueTagSystem(): Promise<string> {
   return cachedTagSystem;
 }
 
-export function buildAudioCueTempPaths(id: string, fileName: string): { inputPath: string; outputPath: string } {
-  const rawExtension = path.extname(fileName || "");
-  const extension = /^\.[a-z0-9]+$/i.test(rawExtension) ? rawExtension : ".bin";
-  const basePath = path.join(tmpdir(), `babel-audio-cue-${id}`);
-  return {
-    inputPath: `${basePath}.input${extension}`,
-    outputPath: `${basePath}.output.wav`
-  };
+export function appendMapValue<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const current = map.get(key) || [];
+  current.push(value);
+  map.set(key, current);
 }
 
-function buildAudioCueBatchTempPaths(
-  id: string,
-  fileName: string,
-  outputCount: number
-): { inputPath: string; outputPaths: string[] } {
+function audioCueTempBasePath(id: string, fileName: string): { basePath: string; inputPath: string } {
   const rawExtension = path.extname(fileName || "");
   const extension = /^\.[a-z0-9]+$/i.test(rawExtension) ? rawExtension : ".bin";
   const basePath = path.join(tmpdir(), `babel-audio-cue-${id}`);
-  return {
-    inputPath: `${basePath}.input${extension}`,
-    outputPaths: Array.from({ length: outputCount }, (_, index) => `${basePath}.output-${index}.wav`)
-  };
+  return { basePath, inputPath: `${basePath}.input${extension}` };
+}
+
+export function buildAudioCueTempPaths(id: string, fileName: string): { inputPath: string; outputPath: string } {
+  const { basePath, inputPath } = audioCueTempBasePath(id, fileName);
+  return { inputPath, outputPath: `${basePath}.output.wav` };
 }
 
 function formatFfmpegSeconds(value: number): string {
   return Number(value.toFixed(6)).toString();
 }
 
-function getAudioSliceRange(
-  row: DraftingTranscriptRowInput,
-  trackDurationSeconds?: number | null
-): { start: number; duration: number; truncatedAtEnd: boolean } | null {
+/** The padded row window, clamped to the track end when its duration is known. */
+function getAudioSliceRange(row: DraftingTranscriptRowInput, trackDurationSeconds: number | null = null): AudioSliceRange {
   if (row.startSeconds === null || row.endSeconds === null || row.endSeconds <= row.startSeconds) {
     throw new Error("missing_row_timing");
   }
 
   const start = Math.max(0, row.startSeconds - AUDIO_PADDING_SECONDS);
   const requestedEnd = row.endSeconds + AUDIO_PADDING_SECONDS;
-  const hasTrackDuration = typeof trackDurationSeconds === "number" && Number.isFinite(trackDurationSeconds);
-  const end = hasTrackDuration ? Math.min(requestedEnd, trackDurationSeconds) : requestedEnd;
-  const duration = end - start;
-  const truncatedAtEnd = hasTrackDuration && requestedEnd > trackDurationSeconds;
-
-  if (hasTrackDuration && duration < MIN_AUDIO_SLICE_SECONDS) {
-    return null;
-  }
-
-  return {
-    start,
-    duration: hasTrackDuration ? duration : Math.max(MIN_AUDIO_SLICE_SECONDS, duration),
-    truncatedAtEnd
-  };
+  const end = trackDurationSeconds === null ? requestedEnd : Math.min(requestedEnd, trackDurationSeconds);
+  return { start, duration: end - start, truncatedAtEnd: end < requestedEnd };
 }
 
 export function buildAudioCueBatchPlan(
   slices: Array<{ row: DraftingTranscriptRowInput; outputPath: string }>,
-  trackDurationSeconds?: number | null
+  trackDurationSeconds: number | null = null
 ): { slices: AudioCueBatchSlice[]; skippedRows: DraftingTranscriptRowInput[] } {
   const plannedSlices: AudioCueBatchSlice[] = [];
   const skippedRows: DraftingTranscriptRowInput[] = [];
 
   for (const slice of slices) {
     const range = getAudioSliceRange(slice.row, trackDurationSeconds);
-    if (!range) {
+    if (range.duration < MIN_AUDIO_SLICE_SECONDS) {
       skippedRows.push(slice.row);
-      continue;
+    } else {
+      plannedSlices.push({ ...slice, range });
     }
-    plannedSlices.push({
-      ...slice,
-      range
-    });
   }
 
   return {
@@ -132,22 +109,15 @@ export function buildAudioCueBatchPlan(
   };
 }
 
-export function buildAudioCueBatchFfmpegArgs(
-  inputPath: string,
-  slices: AudioCueBatchSlice[] | Array<{ row: DraftingTranscriptRowInput; outputPath: string }>
-): string[] {
+export function buildAudioCueBatchFfmpegArgs(inputPath: string, slices: AudioCueBatchSlice[]): string[] {
   const filterGraph = slices
-    .map((slice, index) => {
-      const range = "range" in slice ? slice.range : getAudioSliceRange(slice.row);
-      if (!range) {
-        throw new Error(`audio_out_of_range:${slice.row.startSeconds}-${slice.row.endSeconds}`);
-      }
-      return `${[
+    .map(({ range }, index) =>
+      `${[
         `[0:a]atrim=start=${formatFfmpegSeconds(range.start)}:duration=${formatFfmpegSeconds(range.duration)}`,
         "asetpts=PTS-STARTPTS",
         "aformat=channel_layouts=mono:sample_rates=24000"
-      ].join(",")}[out${index}]`;
-    })
+      ].join(",")}[out${index}]`
+    )
     .join(";");
 
   return [
@@ -163,13 +133,23 @@ export function buildAudioCueBatchFfmpegArgs(
   ];
 }
 
+async function readClip(track: AudioCueAudioTrackInput, range: AudioSliceRange, wavPath: string): Promise<AudioCueClipInput> {
+  const wav = await readFile(wavPath);
+  return {
+    trackId: track.trackId,
+    speakerKey: track.speakerKey,
+    trackLabel: track.trackLabel,
+    clipStartSeconds: range.start,
+    clipEndSeconds: range.start + range.duration,
+    truncatedAtEnd: range.truncatedAtEnd,
+    format: "wav",
+    base64: wav.toString("base64")
+  };
+}
+
 export async function sliceAudioTrackForRow({ track, row }: SliceAudioArgs): Promise<AudioCueClipInput> {
-  const id = randomUUID();
-  const { inputPath, outputPath } = buildAudioCueTempPaths(id, track.fileName);
+  const { inputPath, outputPath } = buildAudioCueTempPaths(randomUUID(), track.fileName);
   const range = getAudioSliceRange(row);
-  if (!range) {
-    throw new Error(`audio_out_of_range:${row.startSeconds}-${row.endSeconds}`);
-  }
 
   try {
     await writeFile(inputPath, Buffer.from(track.bytes));
@@ -192,26 +172,10 @@ export async function sliceAudioTrackForRow({ track, row }: SliceAudioArgs): Pro
       "wav",
       outputPath
     ]);
-    const wav = await readFile(outputPath);
-    return {
-      trackId: track.trackId,
-      speakerKey: track.speakerKey,
-      trackLabel: track.trackLabel,
-      clipStartSeconds: range.start,
-      clipEndSeconds: range.start + range.duration,
-      truncatedAtEnd: range.truncatedAtEnd,
-      format: "wav",
-      base64: wav.toString("base64")
-    };
+    return await readClip(track, range, outputPath);
   } finally {
     await Promise.allSettled([unlink(inputPath), unlink(outputPath)]);
   }
-}
-
-function appendMapValue<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const current = map.get(key) || [];
-  current.push(value);
-  map.set(key, current);
 }
 
 async function probeAudioDurationSeconds(inputPath: string): Promise<number | null> {
@@ -236,68 +200,44 @@ async function sliceAudioTrackForRows(
   track: AudioCueAudioTrackInput,
   rows: DraftingTranscriptRowInput[]
 ): Promise<Array<{ rowId: string; clip: AudioCueClipInput }>> {
-  const id = randomUUID();
-  const { inputPath, outputPaths } = buildAudioCueBatchTempPaths(id, track.fileName, rows.length);
+  const { basePath, inputPath } = audioCueTempBasePath(randomUUID(), track.fileName);
   const slices = rows.map((row, index) => ({
     row,
-    outputPath: outputPaths[index]!
+    outputPath: `${basePath}.output-${index}.wav`
   }));
 
   try {
     await writeFile(inputPath, Buffer.from(track.bytes));
-    const trackDurationSeconds = await probeAudioDurationSeconds(inputPath);
-    const plan = buildAudioCueBatchPlan(slices, trackDurationSeconds);
+    const plan = buildAudioCueBatchPlan(slices, await probeAudioDurationSeconds(inputPath));
     if (!plan.slices.length) {
       return [];
     }
     await execFileAsync("ffmpeg", buildAudioCueBatchFfmpegArgs(inputPath, plan.slices));
     return await Promise.all(
-      plan.slices.map(async ({ row, outputPath, range }) => {
-        const wav = await readFile(outputPath);
-        return {
-          rowId: row.rowId,
-          clip: {
-            trackId: track.trackId,
-            speakerKey: track.speakerKey,
-            trackLabel: track.trackLabel,
-            clipStartSeconds: range.start,
-            clipEndSeconds: range.start + range.duration,
-            truncatedAtEnd: range.truncatedAtEnd,
-            format: "wav",
-            base64: wav.toString("base64")
-          }
-        };
-      })
+      plan.slices.map(async ({ row, outputPath, range }) => ({ rowId: row.rowId, clip: await readClip(track, range, outputPath) }))
     );
   } finally {
-    await Promise.allSettled([unlink(inputPath), ...outputPaths.map((outputPath) => unlink(outputPath))]);
+    await Promise.allSettled([unlink(inputPath), ...slices.map(({ outputPath }) => unlink(outputPath))]);
   }
 }
 
-function taskGroupKey(task: SliceAudioBatchTask, index: number): string {
-  return task.track.trackId || `${task.track.fileName}:${index}`;
-}
-
+/** Slices every task with one ffmpeg run per track; out-of-range rows and failures become per-row errors. */
 export async function sliceAudioTracksForRows({ tasks }: SliceAudioBatchArgs): Promise<SliceAudioBatchResult> {
   const clipsByRowId = new Map<string, AudioCueClipInput[]>();
   const errorsByRowId = new Map<string, string[]>();
-  const groups = new Map<
-    string,
-    { track: AudioCueAudioTrackInput; rows: DraftingTranscriptRowInput[]; rowIds: Set<string> }
-  >();
+  const rowsByTrack = new Map<AudioCueAudioTrackInput, Map<string, DraftingTranscriptRowInput>>();
 
-  for (const [index, task] of tasks.entries()) {
-    const key = taskGroupKey(task, index);
-    const group = groups.get(key) || { track: task.track, rows: [], rowIds: new Set<string>() };
-    if (!group.rowIds.has(task.row.rowId)) {
-      group.rows.push(task.row);
-      group.rowIds.add(task.row.rowId);
+  for (const { track, row } of tasks) {
+    const rows = rowsByTrack.get(track) ?? new Map<string, DraftingTranscriptRowInput>();
+    if (!rows.has(row.rowId)) {
+      rows.set(row.rowId, row);
     }
-    groups.set(key, group);
+    rowsByTrack.set(track, rows);
   }
 
   await Promise.all(
-    Array.from(groups.values()).map(async ({ track, rows }) => {
+    Array.from(rowsByTrack, async ([track, rowsById]) => {
+      const rows = Array.from(rowsById.values());
       try {
         const clips = await sliceAudioTrackForRows(track, rows);
         const clippedRowIds = new Set(clips.map(({ rowId }) => rowId));

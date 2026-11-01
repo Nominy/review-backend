@@ -719,14 +719,24 @@ describe("generateDraft", () => {
       },
       {
         audioTracks,
-        sliceAudio: async ({ track, row }) => {
-          seenSlices.push(`${row.rowId}:${track.trackId}`);
+        sliceAudioBatch: async ({ tasks }) => {
+          seenSlices.push(...tasks.map(({ track, row }) => `${row.rowId}:${track.trackId}`));
           return {
-            trackId: track.trackId,
-            speakerKey: track.speakerKey,
-            trackLabel: track.trackLabel,
-            format: "wav",
-            base64: Buffer.from(`${row.rowId}:${track.trackId}`).toString("base64")
+            clipsByRowId: new Map(
+              tasks.map(({ track, row }) => [
+                row.rowId,
+                [
+                  {
+                    trackId: track.trackId,
+                    speakerKey: track.speakerKey,
+                    trackLabel: track.trackLabel,
+                    format: "wav",
+                    base64: Buffer.from(`${row.rowId}:${track.trackId}`).toString("base64")
+                  }
+                ]
+              ])
+            ),
+            errorsByRowId: new Map()
           };
         },
         rewriteRow: async (context: RowRewriteContext) => {

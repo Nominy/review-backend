@@ -26,7 +26,7 @@ describe("audio cue slicing", () => {
   });
 
   test("builds one ffmpeg command that trims multiple row clips from one input", () => {
-    const args = buildAudioCueBatchFfmpegArgs("input.wav", [
+    const plan = buildAudioCueBatchPlan([
       {
         row: {
           ...baseRow,
@@ -45,6 +45,7 @@ describe("audio cue slicing", () => {
         outputPath: "row-2.wav"
       }
     ]);
+    const args = buildAudioCueBatchFfmpegArgs("input.wav", plan.slices);
 
     const filterGraph = args[args.indexOf("-filter_complex") + 1];
 
