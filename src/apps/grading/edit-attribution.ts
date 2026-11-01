@@ -106,104 +106,63 @@ function severityFromBoundaryShift(shiftMs: number): EditSeverity {
 }
 
 export function classifyStablePair(before: Annotation, after: Annotation): EditAtom | null {
-  const rawBefore = normalizeWhitespace(before.content || "");
-  const rawAfter = normalizeWhitespace(after.content || "");
-  const tagStrippedBefore = stripServiceTags(before.content || "");
-  const tagStrippedAfter = stripServiceTags(after.content || "");
-  const lexicalBefore = lexicalCore(before.content || "");
-  const lexicalAfter = lexicalCore(after.content || "");
-  const numberAwareBefore = normalizeNumberAwareCore(before.content || "");
-  const numberAwareAfter = normalizeNumberAwareCore(after.content || "");
-  const beforeTokens = tokenize(before.content || "");
-  const afterTokens = tokenize(after.content || "");
-  const tokenDelta = countTokenDelta(beforeTokens, afterTokens);
-  const hasTagChange = rawBefore !== rawAfter && (tagStrippedBefore !== rawBefore || tagStrippedAfter !== rawAfter);
-
-  if (rawBefore === rawAfter) {
-    const startShiftMs = Math.abs((after.startTimeInSeconds - before.startTimeInSeconds) * 1000);
-    const endShiftMs = Math.abs((after.endTimeInSeconds - before.endTimeInSeconds) * 1000);
-    const boundaryShiftMs = Math.max(startShiftMs, endShiftMs);
-    if (boundaryShiftMs <= TIMING_THRESHOLDS.toleranceMs) {
-      return null;
-    }
-
-    return {
-      kind: "timestamp_boundary_adjustment",
-      ownerCategory: "Timestamp Accuracy",
-      severity: severityFromBoundaryShift(boundaryShiftMs),
-      annotationId: before.id,
-      linkedAnnotationId: after.id,
-      note: `Граница устойчиво сопоставленного сегмента 1:1 сдвинута на ${Math.round(boundaryShiftMs)} мс.`,
-      before: clipText(rawBefore),
-      after: clipText(rawAfter)
-    };
-  }
-
-  if (hasTagChange && tagStrippedBefore === tagStrippedAfter) {
-    return {
-      kind: "tag_only",
-      ownerCategory: "Tags & Emphasis",
-      severity: "minor",
-      annotationId: before.id,
-      linkedAnnotationId: after.id,
-      note: "Разметка изменена без изменения произнесённых слов.",
-      before: clipText(rawBefore),
-      after: clipText(rawAfter)
-    };
-  }
-
-  if (hasTagChange && numberAwareBefore === numberAwareAfter) {
-    return {
-      kind: "number_rendering_tag",
-      ownerCategory: "Tags & Emphasis",
-      severity: "minor",
-      annotationId: before.id,
-      linkedAnnotationId: after.id,
-      note: "Числовая запись изменена вместе со служебной разметкой.",
-      before: clipText(rawBefore),
-      after: clipText(rawAfter)
-    };
-  }
-
-  if (lexicalBefore === lexicalAfter) {
-    return {
-      kind: "punctuation_only",
-      ownerCategory: "Punctuation & Formatting",
-      severity: "minor",
-      annotationId: before.id,
-      linkedAnnotationId: after.id,
-      note: "Пунктуация изменена без изменения слов.",
-      before: clipText(rawBefore),
-      after: clipText(rawAfter)
-    };
-  }
-
-  const interjectionOnly = isInterjectionOnly(beforeTokens, afterTokens);
-  const kind = interjectionOnly ? "interjection_insert_or_delete" : "lexical_change";
-  const severity = interjectionOnly ? "minor" : severityFromDelta(tokenDelta);
-
-  return {
+  const beforeContent = before.content || "";
+  const afterContent = after.content || "";
+  const rawBefore = normalizeWhitespace(beforeContent);
+  const rawAfter = normalizeWhitespace(afterContent);
+  const atom = (kind: string, ownerCategory: CategoryName, severity: EditSeverity, note: string): EditAtom => ({
     kind,
-    ownerCategory: "Word Accuracy",
+    ownerCategory,
     severity,
     annotationId: before.id,
     linkedAnnotationId: after.id,
-    note: interjectionOnly
-      ? "Изменено междометие или филлер; зависимая пунктуация относится к той же правке."
-      : "Изменены слова.",
+    note,
     before: clipText(rawBefore),
     after: clipText(rawAfter)
-  };
+  });
+
+  if (rawBefore === rawAfter) {
+    const boundaryShiftMs = Math.max(
+      Math.abs((after.startTimeInSeconds - before.startTimeInSeconds) * 1000),
+      Math.abs((after.endTimeInSeconds - before.endTimeInSeconds) * 1000)
+    );
+    if (boundaryShiftMs <= TIMING_THRESHOLDS.toleranceMs) {
+      return null;
+    }
+    return atom(
+      "timestamp_boundary_adjustment",
+      "Timestamp Accuracy",
+      severityFromBoundaryShift(boundaryShiftMs),
+      `Граница устойчиво сопоставленного сегмента 1:1 сдвинута на ${Math.round(boundaryShiftMs)} мс.`
+    );
+  }
+
+  const tagStrippedBefore = stripServiceTags(beforeContent);
+  const tagStrippedAfter = stripServiceTags(afterContent);
+  const hasTagChange = tagStrippedBefore !== rawBefore || tagStrippedAfter !== rawAfter;
+  if (hasTagChange && tagStrippedBefore === tagStrippedAfter) {
+    return atom("tag_only", "Tags & Emphasis", "minor", "Разметка изменена без изменения произнесённых слов.");
+  }
+  if (hasTagChange && normalizeNumberAwareCore(beforeContent) === normalizeNumberAwareCore(afterContent)) {
+    return atom("number_rendering_tag", "Tags & Emphasis", "minor", "Числовая запись изменена вместе со служебной разметкой.");
+  }
+  if (lexicalCore(beforeContent) === lexicalCore(afterContent)) {
+    return atom("punctuation_only", "Punctuation & Formatting", "minor", "Пунктуация изменена без изменения слов.");
+  }
+
+  const beforeTokens = tokenize(beforeContent);
+  const afterTokens = tokenize(afterContent);
+  return isInterjectionOnly(beforeTokens, afterTokens)
+    ? atom(
+        "interjection_insert_or_delete",
+        "Word Accuracy",
+        "minor",
+        "Изменено междометие или филлер; зависимая пунктуация относится к той же правке."
+      )
+    : atom("lexical_change", "Word Accuracy", severityFromDelta(countTokenDelta(beforeTokens, afterTokens)), "Изменены слова.");
 }
 
-export function toPromptSample(atom: EditAtom): PromptSample {
-  return {
-    kind: atom.kind,
-    severity: atom.severity,
-    annotationId: atom.annotationId,
-    linkedAnnotationId: atom.linkedAnnotationId,
-    note: atom.note,
-    before: atom.before,
-    after: atom.after
-  };
+/** The atom as shown to the grader: everything except its category, which the packet groups by. */
+export function toPromptSample({ ownerCategory: _ownerCategory, ...sample }: EditAtom): PromptSample {
+  return sample;
 }
