@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createApp, MAX_JSON_REQUEST_BODY_BYTES } from "./app";
 import { clearDraftSessionsForTest } from "./apps/drafting/session-store";
+import { createReviewSession, getReviewSession, updateReviewSession } from "./apps/review/review-sessions";
 import { resetBuildInfoCacheForTest } from "./build-info";
 import { getTemplateRegistry, resetTemplateRegistryCache } from "./apps/review/template-registry";
 import { BACKEND_VERSION } from "./version";
@@ -477,6 +478,28 @@ describe("createApp", () => {
       expect(readFileSync(join(directory, "outside.json"), "utf8")).not.toContain("overwrite");
     } finally {
       config.reviewSessionsDir = previousDirectory;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("never reads a review session file while an update is rewriting it", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "review-session-race-"));
+    try {
+      // Large enough that a rewrite spans several writes a concurrent reader could land between.
+      const state = { actionId: "a", actionLevel: 1, actionDecision: "", recordings: [], lintErrors: [], capturedAt: "", annotations: [{ id: "a1", content: "x".repeat(4 * 1024 * 1024) }] };
+      const input = { reviewActionId: "r", original: state, current: state, prepared: {}, changes: [], cards: [], categoryFeedback: [], matchedTemplateIds: [], classifications: [] };
+      const created = await createReviewSession(directory, input as unknown as Parameters<typeof createReviewSession>[1]);
+      for (let round = 0; round < 5; round += 1) {
+        let writing = true;
+        const update = updateReviewSession(directory, created.sessionId, (session) => session).finally(() => {
+          writing = false;
+        });
+        while (writing) {
+          expect((await getReviewSession(directory, created.sessionId))?.sessionId).toBe(created.sessionId);
+        }
+        await update;
+      }
+    } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   });

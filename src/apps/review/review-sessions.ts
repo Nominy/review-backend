@@ -252,12 +252,17 @@ export async function createReviewSession(
   });
 }
 
-export async function getReviewSession(
+async function readReviewSession(directory: string, sessionId: string): Promise<ReviewSessionRecord | null> {
+  const stored = await readJsonFile(sessionPath(directory, sessionId), undefined);
+  return stored === undefined ? null : parseSession(stored);
+}
+
+/** Waits for pending writes: a rewrite truncates the session file before refilling it. */
+export function getReviewSession(
   directory: string,
   sessionId: string
 ): Promise<ReviewSessionRecord | null> {
-  const stored = await readJsonFile(sessionPath(directory, sessionId), undefined);
-  return stored === undefined ? null : parseSession(stored);
+  return withWriteLock(() => readReviewSession(directory, sessionId));
 }
 
 export async function updateReviewSession(
@@ -266,7 +271,7 @@ export async function updateReviewSession(
   updater: (session: ReviewSessionRecord) => ReviewSessionRecord
 ): Promise<ReviewSessionRecord> {
   return withWriteLock(async () => {
-    const session = await getReviewSession(directory, sessionId);
+    const session = await readReviewSession(directory, sessionId);
     if (!session) {
       throw new Error("Review session not found.");
     }

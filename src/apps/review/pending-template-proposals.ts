@@ -62,11 +62,16 @@ function parseQueueItem(value: unknown): PendingTemplateProposalQueueItem {
   };
 }
 
-export async function listPendingTemplateProposals(
-  filePath: string
-): Promise<PendingTemplateProposalQueueItem[]> {
+async function readPendingTemplateProposals(filePath: string): Promise<PendingTemplateProposalQueueItem[]> {
   const parsed = await readJsonFile(resolve(filePath), []);
   return Array.isArray(parsed) ? parsed.map(parseQueueItem) : [];
+}
+
+/** Waits for pending writes: a rewrite truncates the queue file before refilling it. */
+export function listPendingTemplateProposals(
+  filePath: string
+): Promise<PendingTemplateProposalQueueItem[]> {
+  return withWriteLock(() => readPendingTemplateProposals(filePath));
 }
 
 export async function appendPendingTemplateProposal(
@@ -74,7 +79,7 @@ export async function appendPendingTemplateProposal(
   item: PendingTemplateProposalQueueItem
 ): Promise<void> {
   await withWriteLock(async () => {
-    const items = await listPendingTemplateProposals(filePath);
+    const items = await readPendingTemplateProposals(filePath);
     const existingIndex = items.findIndex((entry) => entry.queueId === item.queueId);
     if (existingIndex >= 0) {
       items[existingIndex] = item;
@@ -95,7 +100,7 @@ export async function removePendingTemplateProposals(
   }
 
   return withWriteLock(async () => {
-    const items = await listPendingTemplateProposals(filePath);
+    const items = await readPendingTemplateProposals(filePath);
     const queueIdSet = new Set(normalizedIds);
     const keptItems = items.filter((entry) => !queueIdSet.has(entry.queueId));
     if (keptItems.length === items.length) {
