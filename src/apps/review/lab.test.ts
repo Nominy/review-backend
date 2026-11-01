@@ -263,7 +263,7 @@ it('rejects a Lab save that reuses a template id across categories as a client e
   await expect(saveTemplatesLabDraft({ categories })).rejects.toMatchObject({ statusCode: 400, message: `Duplicate template id: ${first.templates[0].id}` });
 });
 // Runs the browser workbench against a minimal DOM stub: just enough elements, selectors and events for app.js.
-async function loadTemplateWorkbench(categories: unknown[]) {
+async function loadTemplateWorkbench(categories: unknown[], storedStage: string | null = null) {
   const listeners = new Map<any, Map<string, Array<(event: any) => void>>>();
   const descendants = (element: any): any[] => element.children.flatMap((child: any) => [child, ...descendants(child)]);
   const matches = (element: any, simple: string) => simple.startsWith('.') ? element.className.split(' ').includes(simple.slice(1)) : element.tagName === simple;
@@ -303,12 +303,12 @@ async function loadTemplateWorkbench(categories: unknown[]) {
   };
   const elements = new Map<string, any>();
   const document = { createElement, getElementById: (id: string) => elements.get(id) ?? elements.set(id, createElement('div')).get(id) };
-  const window: any = { localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, confirm: () => true, dispatchEvent() {}, addEventListener() {} };
+  const window: any = { localStorage: { getItem: () => storedStage, setItem() {}, removeItem() {} }, confirm: () => true, dispatchEvent() {}, addEventListener() {} };
   const fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, registryVersion: 'v1', categories, pendingSuggestions: [] }) });
   const source = await Bun.file(join(import.meta.dir, 'templates-lab/app.js')).text();
   new Function('window', 'document', 'fetch', 'Event', source)(window, document, fetch, class {});
   const $ = (id: string) => document.getElementById(id);
-  for (let attempt = 0; attempt < 50 && $('status').textContent !== 'Published templates loaded. Changes stay temporary until you stage them.'; attempt += 1) await Bun.sleep(1);
+  for (let attempt = 0; attempt < 50 && ['', 'Loading templates…'].includes($('status').textContent); attempt += 1) await Bun.sleep(1);
   const fire = (element: any, type: string) => listeners.get(element)?.get(type)?.forEach(listener => listener({ type, target: element, preventDefault() {} }));
   return { $, fire };
 }
@@ -328,4 +328,8 @@ it('keeps the Template Lab template count current after adding and deleting draf
   expect($('registryVersion').textContent).toBe('3 templates');
   fire($('editDeleteBtn'), 'click');
   expect($('registryVersion').textContent).toBe('2 templates');
+});
+it('reports a corrupted staged Lab draft with the restore guidance instead of a raw JSON parse error', async () => {
+  const { $ } = await loadTemplateWorkbench([{ category: 'Word Accuracy', fileVersion: 1, defaultText: '', templates: [] }], '{"schemaVersion":1,');
+  expect($('status').textContent).toBe('The saved template stage could not be restored. Reload published templates to start again.');
 });

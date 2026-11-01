@@ -384,7 +384,12 @@
   function readStage() {
     const raw = window.localStorage.getItem(stageStorageKey);
     if (!raw) return null;
-    const saved = JSON.parse(raw);
+    let saved = null;
+    try {
+      saved = JSON.parse(raw);
+    } catch (_) {
+      // A truncated or hand-edited stage is reported like any other unrestorable stage below.
+    }
     if (!saved || saved.schemaVersion !== 1 || typeof saved.registryVersion !== "string" || !Array.isArray(saved.categories) || !saved.categories.length || saved.categories.some((group) => !group || typeof group.category !== "string" || !Number.isInteger(group.fileVersion) || !Array.isArray(group.templates))) {
       throw new Error("The saved template stage could not be restored. Reload published templates to start again.");
     }
