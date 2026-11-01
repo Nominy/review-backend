@@ -161,13 +161,12 @@ export async function runAudioTool(command: string, args: string[]): Promise<str
     // execFile settles only once the killed process has exited.
     return (await execFileAsync(command, args, { timeout: timeoutMs, killSignal: "SIGKILL" })).stdout;
   } catch (error) {
-    const fields = error !== null && typeof error === "object" ? error : {};
-    if ("killed" in fields && fields.killed && !("code" in fields && fields.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")) {
+    const { killed, code, stderr } = (error ?? {}) as { killed?: unknown; code?: unknown; stderr?: unknown };
+    if (killed && code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
       throw new Error(`${name} timed out after ${timeoutMs}ms and was killed`);
     }
-    const stderr = "stderr" in fields ? String(fields.stderr ?? "").trim() : "";
-    const code = "code" in fields ? String(fields.code) : "unknown error";
-    throw new Error(`${name} failed: ${stderr.slice(0, 500) || code}`);
+    const detail = String(stderr ?? "").trim().slice(0, 500) || (code === undefined ? "unknown error" : String(code));
+    throw new Error(`${name} failed: ${detail}`);
   }
 }
 
