@@ -14,7 +14,7 @@ import {
 import { rewriteRowWithModel } from "./openrouter";
 import { buildSystemPrompt } from "./prompt";
 import { loadProjectPreset } from "./project-presets";
-import { resolveModel, resolveReasoningEffort, resolveServiceTier } from "./request-parsing";
+import { resolveChatOptions } from "./request-parsing";
 import type {
   AudioCueAudioTrackInput,
   DraftingTranscriptRowInput,
@@ -343,16 +343,13 @@ export async function generateDraft(
   deps: GenerateDraftDeps = {}
 ): Promise<GenerateDraftResponse> {
   const preset = loadProjectPreset(request.projectPreset);
-  const model = resolveModel(request.model);
   const testMode = deps.testMode ?? config.openRouterTestMode;
   const rewriteRowDeps = {
-    apiKey: request.openRouterApiKey.trim(),
-    model,
-    reasoningEffort: resolveReasoningEffort(request.reasoningEffort, "low"),
-    serviceTier: resolveServiceTier(request.serviceTier),
+    ...resolveChatOptions(request, "low"),
     systemPrompt: buildSystemPrompt(preset),
     testMode
   };
+  const { model } = rewriteRowDeps;
   const rewriteRow = deps.rewriteRow ?? ((context: RowRewriteContext) => rewriteRowWithModel(context, rewriteRowDeps));
 
   const audioTracks = deps.audioTracks ?? [];

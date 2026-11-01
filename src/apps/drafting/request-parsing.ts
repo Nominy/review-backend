@@ -1,6 +1,6 @@
 import { config } from "../../config";
 import { getErrorMessage, isObject } from "../../shared/http";
-import type { AudioCueAudioTrackInput, DraftReasoningEffort, OpenRouterReasoningEffort, OpenRouterServiceTier } from "./types";
+import type { AudioCueAudioTrackInput, ModelOptionsRequest, OpenRouterReasoningEffort } from "./types";
 
 const SUPPORTED_REASONING_EFFORTS = ["default", "none", "minimal", "low", "medium", "high", "xhigh"];
 
@@ -10,22 +10,18 @@ export function draftingErrorStatus(error: unknown): number {
   return message.includes("required") || message.includes("must") || message.includes("missing_speaker_audio") ? 400 : 500;
 }
 
-/** The request's model, or the configured default when it is absent or blank. */
-export function resolveModel(model: string | undefined): string {
-  return model?.trim() || config.openRouterModel;
-}
-
-/** Drafting and broker requests run on OpenRouter's flex tier unless the request picks one. */
-export function resolveServiceTier(value: OpenRouterServiceTier | undefined): OpenRouterServiceTier {
-  return value ?? "flex";
-}
-
-/** "default" defers to the provider; an absent effort uses `fallback`. */
-export function resolveReasoningEffort(
-  value: DraftReasoningEffort | undefined,
-  fallback?: OpenRouterReasoningEffort
-): OpenRouterReasoningEffort | undefined {
-  return value === "default" ? undefined : value ?? fallback;
+/**
+ * The OpenRouter call options a drafting or broker request asks for: the configured model when none (or a blank one)
+ * is given, the flex tier unless one is picked, and `reasoningFallback` when no effort is requested ("default" defers
+ * to the provider).
+ */
+export function resolveChatOptions(request: ModelOptionsRequest, reasoningFallback?: OpenRouterReasoningEffort) {
+  return {
+    apiKey: request.openRouterApiKey.trim(),
+    model: request.model?.trim() || config.openRouterModel,
+    reasoningEffort: request.reasoningEffort === "default" ? undefined : request.reasoningEffort ?? reasoningFallback,
+    serviceTier: request.serviceTier ?? "flex"
+  };
 }
 
 /** Optional JSON fields may be omitted or null. */

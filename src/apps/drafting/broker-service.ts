@@ -2,7 +2,7 @@ import { getErrorMessage, isObject } from "../../shared/http";
 import { requestOpenRouterChat } from "../../shared/openrouter-client";
 import { selectAudioTracksForRow, sliceAudioTrackForRow, type SliceAudioArgs } from "./audio-cues";
 import { buildAudioAttachments, buildSystemContent, stripCodeFences } from "./openrouter";
-import { resolveModel, resolveReasoningEffort, resolveServiceTier } from "./request-parsing";
+import { resolveChatOptions } from "./request-parsing";
 import type {
   AudioCueAudioTrackInput,
   AudioCueClipInput,
@@ -111,7 +111,8 @@ export async function transcribeSegmentWithModel(
   request: BrokerTranscribeSegmentRequest,
   deps: BrokerTranscribeDeps
 ): Promise<BrokerTranscribeSegmentResponse> {
-  const model = resolveModel(request.model);
+  const chatOptions = resolveChatOptions(request);
+  const { model } = chatOptions;
   const row: DraftingTranscriptRowInput = { ...request.segment, text: "", index: 0 };
   const selectedTracks = selectAudioTracksForRow(deps.audioTracks, row);
   if (!selectedTracks.length) {
@@ -121,8 +122,7 @@ export async function transcribeSegmentWithModel(
   const sliceAudio = deps.sliceAudio ?? sliceAudioTrackForRow;
   const clips = await Promise.all(selectedTracks.map((track) => sliceAudio({ track, row })));
   const response = await requestOpenRouterChat({
-    apiKey: request.openRouterApiKey.trim(),
-    model,
+    ...chatOptions,
     messages: [
       { role: "system", content: buildSystemContent(TRANSCRIPTION_SYSTEM_PROMPT, model) },
       {
@@ -140,8 +140,6 @@ export async function transcribeSegmentWithModel(
         ]
       }
     ],
-    reasoningEffort: resolveReasoningEffort(request.reasoningEffort),
-    serviceTier: resolveServiceTier(request.serviceTier),
     temperature: 0.05,
     title: BROKER_TITLE
   });
@@ -158,15 +156,8 @@ export async function transcribeSegmentWithModel(
 export async function reviewRedistributionsWithModel(
   request: BrokerRedistributeTextRequest
 ): Promise<BrokerRedistributeTextResponse> {
-  const model = resolveModel(request.model);
-  const chatOptions = {
-    apiKey: request.openRouterApiKey.trim(),
-    model,
-    reasoningEffort: resolveReasoningEffort(request.reasoningEffort),
-    serviceTier: resolveServiceTier(request.serviceTier),
-    temperature: 0.1,
-    title: BROKER_TITLE
-  };
+  const chatOptions = { ...resolveChatOptions(request), temperature: 0.1, title: BROKER_TITLE };
+  const { model } = chatOptions;
 
   const results = await Promise.all(
     request.groups.map(async (group): Promise<BrokerRedistributeTextResult> => {

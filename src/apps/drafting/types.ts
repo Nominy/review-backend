@@ -14,15 +14,19 @@ export interface DraftingTranscriptRowInput {
   index: number;
 }
 
-export interface GenerateDraftRequest {
-  projectPreset: DraftingProjectPresetId;
-  jobId: string;
-  draftSessionId?: string;
-  rows: DraftingTranscriptRowInput[];
+/** The user's key and optional OpenRouter options every drafting and broker request carries. */
+export interface ModelOptionsRequest {
   openRouterApiKey: string;
   model?: string;
   serviceTier?: OpenRouterServiceTier;
   reasoningEffort?: DraftReasoningEffort;
+}
+
+export interface GenerateDraftRequest extends ModelOptionsRequest {
+  projectPreset: DraftingProjectPresetId;
+  jobId: string;
+  draftSessionId?: string;
+  rows: DraftingTranscriptRowInput[];
 }
 
 export interface AudioCueAudioTrackInput {
@@ -52,11 +56,7 @@ export interface BrokerTranscriptSegment {
   endSeconds: number;
 }
 
-export interface BrokerTranscribeSegmentRequest {
-  openRouterApiKey: string;
-  model?: string;
-  serviceTier?: OpenRouterServiceTier;
-  reasoningEffort?: DraftReasoningEffort;
+export interface BrokerTranscribeSegmentRequest extends ModelOptionsRequest {
   segment: BrokerTranscriptSegment;
 }
 
@@ -99,11 +99,7 @@ export interface BrokerRedistributionReview {
   notes?: string;
 }
 
-export interface BrokerRedistributeTextRequest {
-  openRouterApiKey: string;
-  model?: string;
-  serviceTier?: OpenRouterServiceTier;
-  reasoningEffort?: DraftReasoningEffort;
+export interface BrokerRedistributeTextRequest extends ModelOptionsRequest {
   groups: BrokerRedistributionGroup[];
 }
 
