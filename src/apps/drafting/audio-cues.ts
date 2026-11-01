@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { positiveIntegerEnv } from "../../shared/env";
 import type {
   AudioCueAudioTrackInput,
   AudioCueClipInput,
@@ -16,6 +17,7 @@ const TAG_SYSTEM_PATH = fileURLToPath(
   new URL("../../../docs/reference/russian-transcription-project-res-bank-tags.csv", import.meta.url)
 );
 const AUDIO_PADDING_SECONDS = 1;
+const DEFAULT_AUDIO_TOOL_TIMEOUT_MS = 120_000;
 const MIN_AUDIO_SLICE_SECONDS = 0.05;
 
 export type SliceAudioArgs = {
@@ -148,17 +150,24 @@ async function readClip(track: AudioCueAudioTrackInput, range: AudioSliceRange, 
 }
 
 /**
- * Runs ffmpeg, failing with its stderr only: execFile's own message repeats the whole command line, whose
- * filter graph and output paths grow with the row count, and every affected row reports the message.
+ * Runs ffmpeg/ffprobe and returns stdout, killing the process after DRAFT_AUDIO_TOOL_TIMEOUT_MS. Fails with stderr
+ * only: execFile's own message repeats the whole command line, whose filter graph and output paths grow with the
+ * row count, and every affected row reports the message.
  */
-async function runFfmpeg(args: string[]): Promise<void> {
+export async function runAudioTool(command: string, args: string[]): Promise<string> {
+  const name = path.parse(command).name;
+  const timeoutMs = positiveIntegerEnv("DRAFT_AUDIO_TOOL_TIMEOUT_MS", DEFAULT_AUDIO_TOOL_TIMEOUT_MS);
   try {
-    await execFileAsync("ffmpeg", args);
+    // execFile settles only once the killed process has exited.
+    return (await execFileAsync(command, args, { timeout: timeoutMs, killSignal: "SIGKILL" })).stdout;
   } catch (error) {
     const fields = error !== null && typeof error === "object" ? error : {};
+    if ("killed" in fields && fields.killed && !("code" in fields && fields.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")) {
+      throw new Error(`${name} timed out after ${timeoutMs}ms and was killed`);
+    }
     const stderr = "stderr" in fields ? String(fields.stderr ?? "").trim() : "";
     const code = "code" in fields ? String(fields.code) : "unknown error";
-    throw new Error(`ffmpeg failed: ${stderr.slice(0, 500) || code}`);
+    throw new Error(`${name} failed: ${stderr.slice(0, 500) || code}`);
   }
 }
 
@@ -168,7 +177,7 @@ export async function sliceAudioTrackForRow({ track, row }: SliceAudioArgs): Pro
 
   try {
     await writeFile(inputPath, Buffer.from(track.bytes));
-    await runFfmpeg([
+    await runAudioTool("ffmpeg", [
       "-hide_banner",
       "-loglevel",
       "error",
@@ -195,7 +204,7 @@ export async function sliceAudioTrackForRow({ track, row }: SliceAudioArgs): Pro
 
 async function probeAudioDurationSeconds(inputPath: string): Promise<number | null> {
   try {
-    const { stdout } = await execFileAsync("ffprobe", [
+    const stdout = await runAudioTool("ffprobe", [
       "-v",
       "error",
       "-show_entries",
@@ -227,7 +236,7 @@ async function sliceAudioTrackForRows(
     if (!plan.slices.length) {
       return [];
     }
-    await runFfmpeg(buildAudioCueBatchFfmpegArgs(inputPath, plan.slices));
+    await runAudioTool("ffmpeg", buildAudioCueBatchFfmpegArgs(inputPath, plan.slices));
     return await Promise.all(
       plan.slices.map(async ({ row, outputPath, range }) => ({ rowId: row.rowId, clip: await readClip(track, range, outputPath) }))
     );

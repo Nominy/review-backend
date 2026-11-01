@@ -1,12 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import path from "node:path";
 import {
   buildAudioCueBatchFfmpegArgs,
   buildAudioCueBatchPlan,
   buildAudioCueTempPaths,
+  runAudioTool,
   selectAudioTracksForRow,
   sliceAudioTracksForRows
 } from "./audio-cues";
 import type { AudioCueAudioTrackInput, DraftingTranscriptRowInput } from "./types";
+
+const originalAudioToolTimeout = process.env.DRAFT_AUDIO_TOOL_TIMEOUT_MS;
+
+afterEach(() => {
+  if (originalAudioToolTimeout === undefined) delete process.env.DRAFT_AUDIO_TOOL_TIMEOUT_MS;
+  else process.env.DRAFT_AUDIO_TOOL_TIMEOUT_MS = originalAudioToolTimeout;
+});
 
 const baseRow: DraftingTranscriptRowInput = {
   rowId: "r1",
@@ -129,5 +138,14 @@ describe("audio cue slicing", () => {
       expect(errors[0]!.length).toBeLessThan(600);
       expect(errors[0]).not.toContain("atrim");
     }
+  }, 30_000);
+
+  test("kills an audio tool that never exits and reports the timeout", async () => {
+    process.env.DRAFT_AUDIO_TOOL_TIMEOUT_MS = "50";
+    const name = path.parse(process.execPath).name;
+    // The runtime itself stands in for a hung ffmpeg. Without the kill this never settles and the test times out.
+    await expect(runAudioTool(process.execPath, ["-e", "setInterval(() => {}, 1000)"])).rejects.toThrow(
+      `${name} timed out after 50ms and was killed`
+    );
   }, 30_000);
 });
