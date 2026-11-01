@@ -16,13 +16,16 @@ function debugLog(label: string, data?: unknown): void {
   }
 }
 
+/** Row timing is a finite number of seconds, or null when the row has no timing. */
 function isRow(value: unknown): value is DraftingTranscriptRowInput {
   return (
     isObject(value) &&
     typeof value.rowId === "string" &&
     typeof value.speakerKey === "string" &&
     typeof value.text === "string" &&
-    Number.isInteger(value.index)
+    Number.isInteger(value.index) &&
+    (value.startSeconds === null || Number.isFinite(value.startSeconds)) &&
+    (value.endSeconds === null || Number.isFinite(value.endSeconds))
   );
 }
 

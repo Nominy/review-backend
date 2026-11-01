@@ -134,6 +134,42 @@ describe("createApp", () => {
     expect(payload.error).toContain("missing_speaker_audio:Speaker 1");
   });
 
+  it("rejects drafting rows whose timing is not a number or null before any model call", async () => {
+    let requests = 0;
+    globalThis.fetch = (async () => {
+      requests += 1;
+      throw new Error("Invalid input must not call OpenRouter");
+    }) as unknown as typeof fetch;
+    const row = { rowId: "r1", speakerKey: "speaker-1", endSeconds: 1, text: "privet", index: 0 };
+    // A row without numeric timing would turn its lane's batched ffmpeg trim into NaN and fail every row on that lane.
+    for (const timing of [{ startSeconds: "0" }, {}]) {
+      const response = await createApp().handle(
+        new Request("http://localhost/api/draft/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectPreset: "ru-gold-2sp-v1", jobId: "job-1", rows: [{ ...row, ...timing }], openRouterApiKey: "sk-or-test" })
+        })
+      );
+      expect({ timing, status: response.status }).toEqual({ timing, status: 400 });
+      expect((await response.json()).error).toContain("rows must be a valid transcript row array");
+    }
+    expect(requests).toBe(0);
+  });
+
+  it("rejects a broker segment that does not end after it starts as a client error", async () => {
+    const form = new FormData();
+    form.set("payload", JSON.stringify({ openRouterApiKey: "sk-or-test", segment: { rowId: "r1", speakerKey: "s1", startSeconds: 2, endSeconds: 2 } }));
+    form.set("audioTrack:s1", new File([new Uint8Array([1, 2, 3])], "s1.wav", { type: "audio/wav" }));
+    form.set("audioTrackMeta:s1", JSON.stringify({ speakerKey: "s1" }));
+
+    const response = await createApp().handle(
+      new Request("http://localhost/api/broker/transcribe-segment", { method: "POST", body: form })
+    );
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe("segment endSeconds must be greater than startSeconds.");
+  });
+
   it("rejects unsupported drafting reasoning effort values", async () => {
     let requests = 0;
     globalThis.fetch = (async () => {

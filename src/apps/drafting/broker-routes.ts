@@ -22,8 +22,12 @@ function assertTranscribeSegmentBody(body: unknown): asserts body is BrokerTrans
   if (typeof body.segment.speakerKey !== "string" || !body.segment.speakerKey.trim()) {
     throw new Error("segment.speakerKey is required.");
   }
-  if (!Number.isFinite(body.segment.startSeconds) || !Number.isFinite(body.segment.endSeconds)) {
+  const { startSeconds, endSeconds } = body.segment;
+  if (typeof startSeconds !== "number" || typeof endSeconds !== "number" || !Number.isFinite(startSeconds) || !Number.isFinite(endSeconds)) {
     throw new Error("segment startSeconds and endSeconds must be numbers.");
+  }
+  if (endSeconds <= startSeconds) {
+    throw new Error("segment endSeconds must be greater than startSeconds.");
   }
 }
 
