@@ -3,7 +3,8 @@ import type { GenerateDraftRequest, GenerateDraftResponse } from "./types";
 type DraftSession = {
   fingerprint: string;
   promise: Promise<GenerateDraftResponse>;
-  updatedAt: number;
+  /** Settlement or last join after it; null while drafting, which is never evicted. */
+  updatedAt: number | null;
 };
 
 const DRAFT_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -39,7 +40,7 @@ export function getOrStartDraftSession(
 ): Promise<GenerateDraftResponse> {
   const now = Date.now();
   for (const [sessionId, session] of draftSessions) {
-    if (now - session.updatedAt > DRAFT_SESSION_TTL_MS) {
+    if (session.updatedAt !== null && now - session.updatedAt > DRAFT_SESSION_TTL_MS) {
       draftSessions.delete(sessionId);
     }
   }
@@ -55,11 +56,12 @@ export function getOrStartDraftSession(
     if (existing.fingerprint !== fingerprint) {
       throw new Error("draftSessionId must not be reused for a different draft request.");
     }
-    existing.updatedAt = Date.now();
+    if (existing.updatedAt !== null) existing.updatedAt = now;
     return existing.promise;
   }
 
-  // `start` runs on a later microtask, after `session` exists; refreshing updatedAt on settle keeps the TTL from completion.
+  // `start` runs on a later microtask, after `session` exists; the TTL counts from completion, so a long draft is
+  // never evicted while running (a retry would otherwise start a second paid draft).
   // A failed draft is forgotten once settled, so joiners still share the in-flight error but a retry drafts again.
   const promise = Promise.resolve()
     .then(start)
@@ -73,7 +75,7 @@ export function getOrStartDraftSession(
         throw error;
       }
     );
-  const session: DraftSession = { fingerprint, promise, updatedAt: now };
+  const session: DraftSession = { fingerprint, promise, updatedAt: null };
   draftSessions.set(sessionId, session);
   return promise;
 }
