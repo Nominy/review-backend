@@ -1,7 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { CATEGORIES } from "./rules";
 import {
-  buildTemplateRegistry,
   getTemplateRegistry,
   readTemplateRegistryFiles,
   resetTemplateRegistryCache,
@@ -111,7 +110,26 @@ function normalizeTemplateFiles(files: TemplateFileWithMeta[]): TemplateFileWith
     fileName: file.fileName,
     filePath: file.filePath
   }));
-  buildTemplateRegistry(validatedFiles);
+  // Unlike the registry, which only indexes enabled templates, IDs must be unique across disabled ones too.
+  const seenCategories = new Set<CategoryName>();
+  const seenIds = new Set<string>();
+  for (const file of validatedFiles) {
+    if (seenCategories.has(file.category)) {
+      throw new Error(`Duplicate template file category: ${file.category}`);
+    }
+    seenCategories.add(file.category);
+    for (const template of file.templates) {
+      if (seenIds.has(template.id)) {
+        throw new Error(`Duplicate template id: ${template.id}`);
+      }
+      seenIds.add(template.id);
+    }
+  }
+  for (const category of CATEGORIES) {
+    if (!seenCategories.has(category)) {
+      throw new Error(`Missing template file for category: ${category}`);
+    }
+  }
   return validatedFiles;
 }
 

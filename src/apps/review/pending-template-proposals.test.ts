@@ -8,6 +8,8 @@ process.env.OPENROUTER_TEST_MODE = "true";
 
 const pendingModule = await import("./pending-template-proposals");
 const templateAdminModule = await import("./template-admin");
+const { config } = await import("../../config");
+const { resetTemplateRegistryCache } = await import("./template-registry");
 
 const {
   appendPendingTemplateProposal,
@@ -289,4 +291,28 @@ describe("persisted pending suggestion matching", () => {
       "queue-update"
     ]);
   });
+});
+
+test("a Lab save rejects an id reused by a disabled template, which the registry itself does not index", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "template-admin-duplicates-"));
+  tempDirs.push(dir);
+  const previous = { templates: process.env.TEMPLATE_REGISTRY_DIR, pending: config.pendingTemplateProposalPath };
+  process.env.TEMPLATE_REGISTRY_DIR = join(dir, "templates");
+  config.pendingTemplateProposalPath = join(dir, "pending.json");
+  resetTemplateRegistryCache();
+  try {
+    const categories = (await templateAdminModule.listTemplatesLabData()).categories;
+    const [first, second] = categories;
+    first.templates[0].enabled = false;
+    second.templates.push({ ...first.templates[0] });
+    await expect(templateAdminModule.saveTemplatesLabDraft({ categories })).rejects.toMatchObject({
+      statusCode: 400,
+      message: `Duplicate template id: ${first.templates[0].id}`
+    });
+  } finally {
+    if (previous.templates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
+    else process.env.TEMPLATE_REGISTRY_DIR = previous.templates;
+    config.pendingTemplateProposalPath = previous.pending;
+    resetTemplateRegistryCache();
+  }
 });
