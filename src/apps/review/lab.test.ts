@@ -70,6 +70,14 @@ it('previews both workflows against drafts without saving prompts or changing hi
   expect(readPromptSettings()).toEqual(before);
   expect(labPromptSettings().defaults.grader).toContain('Ты — проверяющий L2');
 });
+it('reports an invalid classifier draft in a Lab replay as a client error', async () => {
+  const categories = (await listTemplatesLabData()).categories;
+  const blankTitle = categories.map((group, index) => index ? group : { ...group, templates: [{ ...group.templates[0], title: ' ' }, ...group.templates.slice(1)] });
+  const duplicateId = categories.map((group, index) => index === 1 ? { ...group, templates: [...group.templates, categories[0].templates[0]] } : group);
+  for (const draft of [blankTitle, duplicateId, [null, ...categories.slice(1)]]) {
+    await expect(replayLabTask({ historyId: '1', kind: 'classifier', systemPrompt: 'rule', categories: draft, previewOnly: true })).rejects.toMatchObject({ statusCode: 400 });
+  }
+});
 it('protects recent history, prompt mutation and replay with Lab authentication', async () => {
   const app = createApp();
   for (const [path, method] of [['guidelines', 'GET'], ['recent', 'GET'], ['pin', 'POST'], ['prompts', 'GET'], ['prompts', 'POST'], ['replay', 'POST']]) {

@@ -7,13 +7,13 @@ import { buildGradingPacket } from "../grading/metrics";
 import { buildPrompts as gradingPrompts } from "../grading/prompt";
 import { generateGrades } from "../grading/service";
 import { validateGradingInput } from "../grading/routes";
-import { buildTemplateRegistry, validateTemplateRegistryFileData } from './template-registry';
+import { buildTemplateRegistry, validateTemplateRegistryFileData, type LoadedTemplateRegistry } from './template-registry';
 import { sendToOpenRouter } from './openrouter';
 import { renderFeedbackFromTemplateMatches } from './template-renderer';
 import { extractChanges } from './change-extractor';
 import type { NormalizedState } from './types';
 import { composeReviewSystemPrompt } from "../../shared/guidelines";
-import { badRequest } from "../../shared/http";
+import { badRequest, getErrorMessage, isObject } from "../../shared/http";
 
 export function labPromptSettings() {
   const empty: NormalizedState = { actionId: '', actionLevel: 1, actionDecision: '', annotations: [], recordings: [], lintErrors: [], capturedAt: '' };
@@ -36,11 +36,15 @@ export async function replayLabTask(body: unknown, apiKey = '', model = config.r
     return generateGrades(task, undefined, input.systemPrompt, apiKey, model);
   }
   if (!Array.isArray(input.categories) || input.categories.length !== 5) throw badRequest('All five template categories are required.');
-  const files = input.categories.map((value, index) => {
-    const category = value as Record<string, unknown>;
-    return validateTemplateRegistryFileData(`draft-${index}`, { ...category, version: category.fileVersion });
-  });
-  const registry = buildTemplateRegistry(files);
+  let registry: LoadedTemplateRegistry;
+  try {
+    registry = buildTemplateRegistry(input.categories.map((value, index) => {
+      if (!isObject(value)) throw new Error(`categories[${index}] must be an object.`);
+      return validateTemplateRegistryFileData(`draft-${index}`, { ...value, version: value.fileVersion });
+    }));
+  } catch (error) {
+    throw badRequest(getErrorMessage(error));
+  }
   const computed = computeReviewMetrics(task.original, task.current, task.reviewActionId, task.babelDiff);
   const prompts = buildPrompts(computed.promptPacket, registry.promptCatalog);
   prompts.systemPrompt = composeReviewSystemPrompt(input.systemPrompt);
