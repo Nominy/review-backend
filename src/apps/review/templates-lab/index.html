@@ -15,7 +15,7 @@
       <div class="app-actions"><button type="button" class="secondary quiet-button" data-open-guidelines>Rules &amp; guide</button><button type="button" class="secondary quiet-button" data-open-settings><span aria-hidden="true">⚙</span> Settings</button></div>
     </header>
     <main class="page-content">
-    <section id="dashboardSection" class="dashboard-section" aria-labelledby="recentTitle">
+    <section id="dashboardSection" aria-labelledby="recentTitle">
       <div class="page-heading"><div><p class="eyebrow">Your workspace</p><h1 id="recentTitle">Pick up where you left off.</h1><p class="sub">Open a task, explore the review, and make the next version better.</p></div><button type="button" id="reloadRecent" class="secondary">↻ <span>Refresh tasks</span></button></div>
       <section id="pinnedSection" hidden><div class="section-heading"><h2>Pinned tasks</h2><span>Kept here for your next iteration</span></div><div id="pinnedTasks" class="recent-tasks pinned-tasks"></div></section>
       <div class="section-heading"><h2>Recent tasks <span class="count-badge" id="recentCount">10</span></h2><span>Your last 10 checked tasks</span></div>
@@ -66,7 +66,7 @@
         <div class="list" id="templateList"></div>
       </section>
 
-      <section class="panel editor-panel">
+      <section class="panel">
         <div class="panel-head">
           <h2 id="editorTitle">Create Template</h2>
         </div>
@@ -90,18 +90,18 @@
           </label>
           <label>
             <span>Template Text Variants</span>
-            <div id="createReportTexts"></div>
+            <div id="createReportTexts" class="variant-list"></div>
           </label>
           <div class="form-actions">
             <button id="createAddVariantBtn" type="button" class="secondary">Add Variant</button>
           </div>
           <div class="form-actions">
-            <button id="createSubmitBtn" type="submit">Add To Draft</button>
+            <button type="submit">Add To Draft</button>
             <button id="createResetBtn" type="button" class="secondary">Reset</button>
           </div>
         </form>
 
-        <form id="editForm" class="stack hidden">
+        <form id="editForm" class="stack" hidden>
           <div class="grid-3">
             <label>
               <span>ID</span>
@@ -126,7 +126,7 @@
           </label>
           <label>
             <span>Template Text Variants</span>
-            <div id="editReportTexts"></div>
+            <div id="editReportTexts" class="variant-list"></div>
           </label>
           <div class="form-actions">
             <button id="editAddVariantBtn" type="button" class="secondary">Add Variant</button>
@@ -136,7 +136,7 @@
             <span>Enabled</span>
           </label>
           <div class="form-actions">
-            <button id="editSubmitBtn" type="submit">Apply To Draft</button>
+            <button type="submit">Apply To Draft</button>
             <button id="editDeleteBtn" type="button" class="danger">Delete Template</button>
             <button id="editCancelBtn" type="button" class="secondary">Cancel</button>
           </div>
@@ -160,7 +160,7 @@
   <dialog id="reviewWorkspace" aria-labelledby="workspaceTitle">
     <header class="workspace-header"><button type="button" class="secondary quiet-button" id="closeWorkspace">← Dashboard</button><div class="workspace-identity"><span class="eyebrow">Task workspace</span><h2 id="workspaceTitle">Loading task…</h2><span id="workspaceMeta"></span></div><div class="workspace-header-actions"><button type="button" class="secondary quiet-button" data-open-settings>Settings</button><button type="button" id="toggleReview" aria-expanded="false" aria-controls="reviewStudio">Review studio <span aria-hidden="true">◧</span></button></div></header>
     <nav class="workspace-tabs" aria-label="Review workspace"><div class="editor-tabs"><button type="button" class="secondary" data-view="native">Babel editor</button><button type="button" class="secondary" data-view="transcript">Transcript</button><button type="button" class="secondary" data-view="diff">Diff view</button><button type="button" class="secondary" data-view="templates">Templates</button></div><div class="layout-controls"><label class="sr-only" for="layoutPreset">Workspace layout</label><select id="layoutPreset" title="Workspace layout"><option value="focus">Focus</option><option value="review">Review</option><option value="compare">Compare responses</option></select><button type="button" id="resetLayout" class="secondary quiet-button" title="Restore default panel positions and sizes">Reset layout</button></div></nav>
-    <div id="workspaceBody" class="workspace-body"><section id="archivePane" class="archive-pane"><div id="nativeArchive" hidden><p id="nativeAudioNotice" class="archive-notice">Babel recreation · Archived task, read-only.</p><iframe id="babelArchiveFrame" title="Babel archived task recreation"></iframe></div><div id="archiveContent"></div><div id="overlayTemplates" hidden><div hidden><button type="button" id="overlaySaveTemplates">Stage templates</button><button type="button" id="overlayDiscardTemplates">Reset templates</button></div></div></section>
+    <div id="workspaceBody" class="workspace-body"><section id="archivePane" class="archive-pane"><div id="nativeArchive" hidden><p id="nativeAudioNotice" class="archive-notice">Babel recreation · Archived task, read-only.</p><iframe id="babelArchiveFrame" title="Babel archived task recreation"></iframe></div><div id="archiveContent"></div><div id="overlayTemplates" hidden></div></section>
     <aside id="reviewStudio" class="tuning-pane" aria-label="Review studio" hidden>
       <div id="studioResize" class="studio-resize" role="separator" tabindex="0" aria-label="Resize review studio" aria-orientation="vertical" aria-valuemin="360" aria-valuemax="900" aria-valuenow="520"></div>
       <header class="studio-heading"><div><p class="eyebrow">Make the next version better</p><h2>Review studio</h2></div><button id="closeReview" type="button" class="secondary icon-button" aria-label="Close review studio">✕</button></header>
@@ -170,7 +170,7 @@
         <section class="studio-window" data-window-id="prompts" aria-label="Model prompt panel"><header class="window-handle"><span class="window-title"><span class="window-number">01</span> Model prompt</span><div class="window-actions"></div></header><div class="window-content"><label class="prompt-label" for="systemPrompt">System instructions</label><textarea id="systemPrompt" spellcheck="false" placeholder="Loading prompt…"></textarea><div class="tuning-actions"><button type="button" id="resetPrompt" class="secondary quiet-button">Use default</button><button type="button" id="reloadPrompts" class="secondary quiet-button">Reload published</button></div></div></section>
         <section class="studio-window" data-window-id="context" aria-label="Composed context panel"><header class="window-handle"><span class="window-title"><span class="window-number">02</span> Composed context</span><div class="window-actions"></div></header><div class="window-content"><p class="panel-sub">The exact prompt and task instructions sent to the model.</p><details id="promptPreview" open><summary>Full model input</summary><pre id="promptPreviewText">Open a task to preview its context.</pre></details><button type="button" id="previewPrompt" class="secondary quiet-button">↻ Refresh context</button></div></section>
         <section class="studio-window" data-window-id="published" aria-label="Original response panel"><header class="window-handle"><span class="window-title"><span class="window-number">03</span> Original response</span><div class="window-actions"></div></header><div class="window-content"><div class="response-label"><span class="status-dot"></span> Captured with this task</div><div id="savedResult"></div></div></section>
-        <section class="studio-window tuned-window" data-window-id="tuned" aria-label="Tuned response panel"><header class="window-handle"><span class="window-title"><span class="window-number">04</span> Tuned response</span><div class="window-actions"></div></header><div class="window-content"><div class="response-label"><span class="status-dot draft-dot"></span> Your experiment</div><div id="replayResult" aria-live="polite">Run your prompt to see what changes.</div></div></section>
+        <section class="studio-window" data-window-id="tuned" aria-label="Tuned response panel"><header class="window-handle"><span class="window-title"><span class="window-number">04</span> Tuned response</span><div class="window-actions"></div></header><div class="window-content"><div class="response-label"><span class="status-dot draft-dot"></span> Your experiment</div><div id="replayResult" aria-live="polite">Run your prompt to see what changes.</div></div></section>
       </div>
       <footer class="studio-footer"><button type="button" id="runReplay" title="Run tuned version (Ctrl+Enter)">▶ Run tuned version</button><div class="stage-line"><span id="promptStageState" role="status">Published prompts</span><span>Private until published</span></div><div class="stage-actions"><button type="button" id="stagePrompts" class="secondary">Stage prompts</button><button type="button" id="savePrompts">Publish prompts</button></div><p id="promptStatus" role="status">Stage keeps your iteration in this browser. Publish activates it for everyone.</p></footer>
     </aside><div id="layoutAnnouncement" class="sr-only" role="status" aria-live="polite"></div></div>

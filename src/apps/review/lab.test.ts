@@ -254,3 +254,70 @@ it('rejects a Lab save that reuses a template id across categories as a client e
   second.templates.push({ ...first.templates[0] });
   await expect(saveTemplatesLabDraft({ categories })).rejects.toMatchObject({ statusCode: 400, message: `Duplicate template id: ${first.templates[0].id}` });
 });
+// Runs the browser workbench against a minimal DOM stub: just enough elements, selectors and events for app.js.
+async function loadTemplateWorkbench(categories: unknown[]) {
+  const listeners = new Map<any, Map<string, Array<(event: any) => void>>>();
+  const descendants = (element: any): any[] => element.children.flatMap((child: any) => [child, ...descendants(child)]);
+  const matches = (element: any, simple: string) => simple.startsWith('.') ? element.className.split(' ').includes(simple.slice(1)) : element.tagName === simple;
+  const select = (root: any, selector: string) => {
+    const parts = selector.split(' ');
+    return descendants(root).filter(element => {
+      if (!matches(element, parts[parts.length - 1])) return false;
+      let index = parts.length - 2;
+      for (let parent = element.parentNode; parent && parent !== root && index >= 0; parent = parent.parentNode) if (matches(parent, parts[index])) index -= 1;
+      return index < 0;
+    });
+  };
+  const createElement = (tagName: string): any => {
+    let value = '';
+    const element: any = {
+      tagName, children: [], parentNode: null, className: '', textContent: '', dataset: {}, options: [], selectedIndex: -1, checked: false,
+      classList: { add() {}, remove() {}, toggle() {} },
+      get value() { return element.options.length ? element.options[element.selectedIndex]?.value ?? '' : value; },
+      set value(next: string) { if (element.options.length) element.selectedIndex = element.options.findIndex((option: any) => option.value === next); else value = next; },
+      set innerHTML(html: string) {
+        element.children = [];
+        element.options = [...html.matchAll(/<option value="([^"]*)"/g)].map(match => ({ value: match[1].replaceAll('&amp;', '&') }));
+        element.selectedIndex = element.options.length ? 0 : -1;
+      },
+      appendChild(child: any) { child.parentNode = element; element.children.push(child); return child; },
+      append(...children: any[]) { children.forEach(element.appendChild); },
+      replaceChildren(...children: any[]) { element.children = []; element.append(...children); },
+      querySelectorAll: (selector: string) => select(element, selector),
+      querySelector: (selector: string) => select(element, selector)[0] ?? null,
+      addEventListener(type: string, listener: (event: any) => void) {
+        const byType = listeners.get(element) ?? new Map();
+        listeners.set(element, byType.set(type, [...(byType.get(type) ?? []), listener]));
+      },
+      reset() {}
+    };
+    return element;
+  };
+  const elements = new Map<string, any>();
+  const document = { createElement, getElementById: (id: string) => elements.get(id) ?? elements.set(id, createElement('div')).get(id) };
+  const window: any = { localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, confirm: () => true, dispatchEvent() {}, addEventListener() {} };
+  const fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, registryVersion: 'v1', categories, pendingSuggestions: [] }) });
+  const source = await Bun.file(join(import.meta.dir, 'templates-lab/app.js')).text();
+  new Function('window', 'document', 'fetch', 'Event', source)(window, document, fetch, class {});
+  const $ = (id: string) => document.getElementById(id);
+  for (let attempt = 0; attempt < 50 && $('status').textContent !== 'Published templates loaded. Changes stay temporary until you stage them.'; attempt += 1) await Bun.sleep(1);
+  const fire = (element: any, type: string) => listeners.get(element)?.get(type)?.forEach(listener => listener({ type, target: element, preventDefault() {} }));
+  return { $, fire };
+}
+it('keeps the Template Lab template count current after adding and deleting draft templates', async () => {
+  const template = (id: string) => ({ id, title: id, description: 'Description', reportTexts: ['Text'], priority: 100, enabled: true });
+  const { $, fire } = await loadTemplateWorkbench([
+    { category: 'Word Accuracy', fileVersion: 1, defaultText: '', templates: [template('word_accuracy.a'), template('word_accuracy.b')] },
+    { category: 'Segmentation', fileVersion: 1, defaultText: '', templates: [] }
+  ]);
+  expect($('registryVersion').textContent).toBe('2 templates');
+  $('createName').value = 'New one';
+  fire($('createName'), 'input');
+  $('createDescription').value = 'Description';
+  $('createReportTexts').querySelector('textarea').value = 'Text';
+  fire($('createForm'), 'submit');
+  expect($('status').textContent).toBe('Added template word_accuracy.new_one to the draft.');
+  expect($('registryVersion').textContent).toBe('3 templates');
+  fire($('editDeleteBtn'), 'click');
+  expect($('registryVersion').textContent).toBe('2 templates');
+});

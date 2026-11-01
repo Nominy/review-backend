@@ -12,7 +12,8 @@
   let previewId = 0, previewTimer, publishing = false, reloading = false;
   const results = new Map(), runs = new Map();
   let activeKind = 'classifier';
-  const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const { request, escapeHtml: h } = window.templatesLab;
+  const missingAudio = 'No audio URL in this snapshot. Capture this task again with the updated Review Helper.';
   const time = value => Number.isFinite(value) ? `${Math.floor(value / 60)}:${(value % 60).toFixed(2).padStart(5, '0')}` : '—';
   function helperCall(operation, body) {
     return new Promise((resolve, reject) => {
@@ -29,19 +30,19 @@
       window.postMessage({ source, direction: 'request', requestId, operation, body }, location.origin);
     });
   }
+  // Paid replays go through the Review Helper extension, which attaches the user's OpenRouter key.
   async function api(url, body) {
     if (url === '/api/templates-lab/replay' && !body?.previewOnly) { await helperCall('ping'); return helperCall('replay', body); }
-    const response = await fetch(url, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
-    return payload;
+    return request(url, body);
   }
   function status(text, error = false) { $('promptStatus').textContent = text; $('promptStatus').classList.toggle('error', error); }
   function captureDraft() { if (draft) draft[activeKind] = $('systemPrompt').value; }
   const samePrompts = (left, right) => !!left && !!right && kinds.every(kind => left[kind] === right[kind]);
   const publishedPrompts = () => config && Object.fromEntries(kinds.map(kind => [kind, config.settings[kind] ?? config.defaults[kind]]));
   function dirty() { captureDraft(); return !!draft && !samePrompts(draft, staged?.settings || publishedPrompts()); }
-  function validPrompts(settings) { return settings && kinds.every(kind => typeof settings[kind] === 'string' && settings[kind].trim() && settings[kind].length <= 40000); }
+  const stagedChanges = () => !!staged && !samePrompts(staged.settings, publishedPrompts());
+  const validPrompt = text => typeof text === 'string' && !!text.trim() && text.length <= 40000;
+  const validPrompts = settings => !!settings && kinds.every(kind => validPrompt(settings[kind]));
   function restoreStage() {
     try {
       const saved = JSON.parse(localStorage.getItem(stageStorageKey) || 'null');
@@ -49,8 +50,8 @@
     } catch (_) { /* Private browsing and unavailable storage still allow temporary edits. */ }
   }
   function updatePromptControls() {
-    const temporary = dirty(), published = publishedPrompts();
-    const conflict = !!staged && !!config && staged.baseRevision !== config.revision && !samePrompts(staged.settings, published);
+    const temporary = dirty(), unpublished = stagedChanges();
+    const conflict = unpublished && !!config && staged.baseRevision !== config.revision;
     const ready = !!task && !!draft && !!config;
     $('systemPrompt').disabled = $('promptKind').disabled = !ready || reloading;
     $('resetPrompt').disabled = $('reloadPrompts').disabled = !ready || publishing || reloading;
@@ -58,12 +59,11 @@
     $('previewPrompt').disabled = !ready || reloading;
     $('runReplay').disabled = !ready || reloading || runs.has(resultKey());
     $('runReplay').textContent = runs.has(resultKey()) ? 'Generating…' : 'Run tuned version';
-    if ($('stagePrompts')) $('stagePrompts').disabled = !ready || !temporary || conflict || publishing || reloading;
-    $('savePrompts').disabled = !ready || !staged || temporary || samePrompts(staged.settings, published) || conflict || publishing || reloading;
-    if ($('promptStageState')) {
-      $('promptStageState').textContent = conflict ? 'Published prompts changed. Reload before staging.' : temporary ? 'Temporary edits · Stage to keep locally' : staged && !samePrompts(staged.settings, published) ? 'Staged locally · Ready to publish' : 'Published · Active for both extensions';
-      $('promptStageState').dataset.state = conflict ? 'conflict' : temporary ? 'draft' : staged && !samePrompts(staged.settings, published) ? 'staged' : 'published';
-    }
+    $('stagePrompts').disabled = !ready || !temporary || conflict || publishing || reloading;
+    $('savePrompts').disabled = !ready || !unpublished || temporary || conflict || publishing || reloading;
+    const [stageState, label] = conflict ? ['conflict', 'Published prompts changed. Reload before staging.'] : temporary ? ['draft', 'Temporary edits · Stage to keep locally'] : unpublished ? ['staged', 'Staged locally · Ready to publish'] : ['published', 'Published · Active for both extensions'];
+    $('promptStageState').textContent = label;
+    $('promptStageState').dataset.state = stageState;
   }
   const resultKey = (historyId = task?.historyId, kind = activeKind) => `${historyId}:${kind}`;
   function replayInput() {
@@ -87,7 +87,7 @@
       $('recentTasks').innerHTML = items.length ? taskCards(items, false) : '<p>No unpinned checked tasks are available.</p>';
       $('pinnedTasks').innerHTML = taskCards(pinned, true);
       $('pinnedSection').hidden = !pinned.length;
-      if ($('recentCount')) $('recentCount').textContent = String(items.length);
+      $('recentCount').textContent = String(items.length);
     } catch (error) { $('recentTasks').textContent = 'Could not load recent tasks: ' + error.message; }
   }
   async function taskClick(event) {
@@ -126,7 +126,7 @@
   function renderArchive() {
     if (!task) return;
     const audio = playableRecordings();
-    $('nativeAudioNotice').textContent = audio.length ? 'Babel recreation · Archived task, read-only · Audio from saved CDN links.' : 'Babel recreation · No audio URL in this snapshot. Capture this task again with the updated Review Helper.';
+    $('nativeAudioNotice').textContent = audio.length ? 'Babel recreation · Archived task, read-only · Audio from saved CDN links.' : 'Babel recreation · ' + missingAudio;
     document.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
     $('nativeArchive').hidden = view !== 'native';
     $('archivePane').classList.toggle('native-pane', view === 'native');
@@ -142,30 +142,34 @@
     }
     $('overlayTemplates').hidden = view !== 'templates';
     if (view === 'templates') { $('overlayTemplates').append($('templateWorkbench')); return; }
-    const banner = audio.length ? '<section class="archive-audio"><p class="archive-notice">Saved recording links · If playback fails, the link may have expired; reopen the task in Babel and capture it again.</p>' + audio.map((recording, index) => '<label>Track ' + (index + 1) + '<audio controls preload="none" src="' + h(recording.url) + '"></audio></label>').join('') + '</section>' : '<p class="archive-notice">No audio URL in this snapshot. Capture this task again with the updated Review Helper.</p>';
+    const banner = audio.length ? '<section class="archive-audio"><p class="archive-notice">Saved recording links · If playback fails, the link may have expired; reopen the task in Babel and capture it again.</p>' + audio.map((recording, index) => '<label>Track ' + (index + 1) + '<audio controls preload="none" src="' + h(recording.url) + '"></audio></label>').join('') + '</section>' : '<p class="archive-notice">' + missingAudio + '</p>';
     if (view === 'transcript') {
       $('archiveContent').innerHTML = banner + transcriptHtml(task.current, 'Corrected transcript') + `<details><summary>Original transcript</summary>${transcriptHtml(task.original, 'Original transcript')}</details>`;
     } else {
-      $('archiveContent').innerHTML = banner + `<div class="diff-heading"><h2>Original → corrected</h2><span>${task.changes.length} model evidence changes</span></div>${fullTextDiff()}<details><summary>Model evidence and structural changes</summary><div class="diff-changes">${task.changes.map(change => {
+      $('archiveContent').innerHTML = banner + `<div class="diff-heading"><h2>Original → corrected</h2><span>${task.changes.length} model evidence changes</span></div>${fullTextDiff()}<details><summary>Model evidence and structural changes</summary><div>${task.changes.map(change => {
         const evidence = change.evidenceDetail;
         return `<article class="diff-change"><header><span class="change-type">${h(change.type)}</span><strong>${h(change.summary || `Change ${change.index}`)}</strong></header>${evidence?.kind === 'text-diff' ? `<div class="diff-pair"><div><small>Original</small><p class="removed">${h(evidence.before)}</p></div><div><small>Corrected</small><p class="added">${h(evidence.after)}</p></div></div>` : `<p>${h(change.description)}</p>`}</article>`;
       }).join('') || '<p>No changes detected between these snapshots.</p>'}</div></details><details><summary>Compare full transcripts</summary><div class="full-comparison">${transcriptHtml(task.original, 'Original')}${transcriptHtml(task.current, 'Corrected')}</div></details>`;
     }
   }
-  async function openTask(historyId) {
-    captureDraft();
-    const epoch = ++loadId;
-    task = null; view = 'native'; ++previewId; clearTimeout(previewTimer);
+  // Invalidates in-flight task loads and previews and returns the borrowed template workbench.
+  function unloadTask() {
+    captureDraft(); task = null; ++loadId; ++previewId; clearTimeout(previewTimer);
     templateHome.append($('templateWorkbench'));
+    $('babelArchiveFrame').src = 'about:blank'; delete $('babelArchiveFrame').dataset.history;
+  }
+  async function openTask(historyId) {
+    unloadTask();
+    const epoch = loadId;
+    view = 'native';
     if (!dialog.open) dialog.showModal();
     document.body.classList.add('workspace-open');
-    window.labLayout?.closeReview();
+    window.labLayout.closeReview();
     $('workspaceTitle').textContent = 'Opening task…';
     $('workspaceMeta').textContent = '';
     $('nativeArchive').hidden = $('overlayTemplates').hidden = true;
     $('archiveContent').hidden = false;
     $('archivePane').classList.remove('native-pane');
-    $('babelArchiveFrame').src = 'about:blank'; delete $('babelArchiveFrame').dataset.history;
     $('archiveContent').textContent = 'Loading archived task…';
     $('savedResult').textContent = $('replayResult').textContent = $('promptPreviewText').textContent = '';
     $('promptPreview').removeAttribute('aria-busy');
@@ -179,9 +183,9 @@
       $('workspaceTitle').textContent = detail.reviewActionId;
       $('workspaceMeta').textContent = `${new Date(detail.loggedAt).toLocaleString()} · ${eventName(detail.eventType)}`;
       $('labModel').textContent = settings.model;
-      status(staged && !samePrompts(staged.settings, publishedPrompts()) ? 'Your locally staged prompts are ready to iterate.' : 'Edit either extension’s prompt, test it, then stage your changes.');
+      status(stagedChanges() ? 'Your locally staged prompts are ready to iterate.' : 'Edit either extension’s prompt, test it, then stage your changes.');
       updatePromptControls(); renderSavedResult(); renderReplayResult(); renderArchive();
-      window.labLayout?.onTaskOpen();
+      window.labLayout.onTaskOpen();
       schedulePreview(0);
     } catch (error) {
       if (epoch !== loadId || !dialog.open) return;
@@ -193,12 +197,10 @@
     }
   }
   function close() {
-    window.labLayout?.saveLayout();
-    ++loadId; ++previewId; clearTimeout(previewTimer); captureDraft(); task = null;
-    templateHome.append($('templateWorkbench'));
-    $('babelArchiveFrame').src = 'about:blank'; delete $('babelArchiveFrame').dataset.history;
+    window.labLayout.saveLayout();
+    unloadTask();
     dialog.close(); document.body.classList.remove('workspace-open');
-    window.labLayout?.onTaskClose();
+    window.labLayout.onTaskClose();
   }
   function renderSavedResult() {
     if (!task) return;
@@ -225,12 +227,10 @@
     if (!task || !draft || !dialog.open) return;
     const epoch = ++previewId, input = replayInput(), signature = inputSignature(input);
     $('promptPreview').open = true;
-    if (!input.systemPrompt.trim() || input.systemPrompt.length > 40000) {
-      $('promptPreviewText').textContent = 'Enter a prompt between 1 and 40,000 characters to compose the context.';
-      $('promptPreview').removeAttribute('aria-busy'); return;
-    }
-    if (input.kind === 'classifier' && input.categories.length !== 5) {
-      $('promptPreviewText').textContent = 'Waiting for the template library to load…';
+    const blocked = !validPrompt(input.systemPrompt) ? 'Enter a prompt between 1 and 40,000 characters to compose the context.'
+      : input.kind === 'classifier' && input.categories.length !== 5 ? 'Waiting for the template library to load…' : '';
+    if (blocked) {
+      $('promptPreviewText').textContent = blocked;
       $('promptPreview').removeAttribute('aria-busy'); return;
     }
     try {
@@ -244,7 +244,7 @@
   async function replay() {
     if (!task || !draft || reloading || runs.has(resultKey())) return;
     const input = replayInput(), signature = inputSignature(input), key = resultKey(), epoch = loadId;
-    if (!input.systemPrompt.trim() || input.systemPrompt.length > 40000) { status('Enter a prompt between 1 and 40,000 characters before running.', true); return; }
+    if (!validPrompt(input.systemPrompt)) { status('Enter a prompt between 1 and 40,000 characters before running.', true); return; }
     runs.set(key, signature); updatePromptControls(); renderReplayResult();
     status('Generating with your current prompt and task context…');
     try {
@@ -265,8 +265,6 @@
   $('recentTasks').addEventListener('click', taskClick);
   $('pinnedTasks').addEventListener('click', taskClick);
   $('reloadRecent').addEventListener('click', recent);
-  $('overlaySaveTemplates').addEventListener('click', () => ($('stageDraftBtn') || $('saveDraftBtn')).click());
-  $('overlayDiscardTemplates').addEventListener('click', () => $('discardDraftBtn').click());
   $('closeWorkspace').addEventListener('click', close);
   dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
   document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => { view = button.dataset.view; renderArchive(); }));
@@ -279,7 +277,7 @@
   });
   function promptChanged(message) {
     captureDraft(); updatePromptControls(); renderReplayResult(); schedulePreview();
-    status(dirty() ? message : staged && !samePrompts(staged.settings, publishedPrompts()) ? 'Using your staged prompts. Run to compare, or publish when ready.' : 'Using published prompts. Edit to start a new iteration.');
+    status(dirty() ? message : stagedChanges() ? 'Using your staged prompts. Run to compare, or publish when ready.' : 'Using published prompts. Edit to start a new iteration.');
   }
   $('systemPrompt').addEventListener('input', () => promptChanged('Temporary prompt edits. Test freely, then stage to keep them locally.'));
   $('resetPrompt').addEventListener('click', () => {
@@ -289,7 +287,7 @@
   $('runReplay').addEventListener('click', replay);
   $('reloadPrompts').addEventListener('click', async () => {
     if (!config || !draft || publishing || reloading) return;
-    if ((dirty() || staged && !samePrompts(staged.settings, publishedPrompts())) && !window.confirm('Discard temporary and locally staged prompt edits for both extensions and reload the published prompts?')) return;
+    if ((dirty() || stagedChanges()) && !window.confirm('Discard temporary and locally staged prompt edits for both extensions and reload the published prompts?')) return;
     reloading = true; updatePromptControls(); status('Reloading published prompts for both extensions…');
     try {
       const settings = await api('/api/templates-lab/prompts');
@@ -300,7 +298,7 @@
     } catch (error) { status(error.message, true); }
     finally { reloading = false; updatePromptControls(); }
   });
-  $('stagePrompts')?.addEventListener('click', () => {
+  $('stagePrompts').addEventListener('click', () => {
     if (!config || !draft || reloading) return;
     captureDraft();
     if (!validPrompts(draft)) { status('Both prompts must contain between 1 and 40,000 characters before staging.', true); return; }
@@ -324,15 +322,14 @@
     } catch (error) { status(error.message, true); }
     finally { publishing = false; updatePromptControls(); }
   });
-  // Template edits are applied by the separate workbench. Its status updates after
-  // loading, applying, staging, or discarding a draft; only changed input needs a preview.
+  // app.js announces every template draft change; only a changed draft needs a new classifier preview.
   let templateSignature = '';
-  new MutationObserver(() => {
+  window.addEventListener('templates-lab-draft-change', () => {
     const signature = JSON.stringify(window.templatesLab.getDraft());
     if (signature === templateSignature) return;
     templateSignature = signature;
     if (task && activeKind === 'classifier') { renderReplayResult(); schedulePreview(); }
-  }).observe($('status'), { childList: true, characterData: true, subtree: true });
+  });
   window.addEventListener('beforeunload', event => { if (dirty() || window.templatesLab.isDirty()) { event.preventDefault(); event.returnValue = ''; } });
   restoreStage();
   updatePromptControls();
