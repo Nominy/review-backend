@@ -9,6 +9,7 @@ import type {
 } from "./types";
 import { buildStructuralDiffPromptPacket } from "./structural-diff";
 import { alignSegments, diffWords } from "./text-diff";
+import { overlapSeconds } from "./time-span";
 
 const METRICS_VERSION = "v9";
 const PROMPT_VERSION = "v16-ru-guidelines";
@@ -24,12 +25,6 @@ function countWords(text: string): number {
 function round(value: number, digits = 0): number {
   const factor = 10 ** digits;
   return Math.round((Number(value) || 0) * factor) / factor;
-}
-
-function overlapMs(left: Annotation, right: Annotation): number {
-  const start = Math.max(left.startTimeInSeconds, right.startTimeInSeconds);
-  const end = Math.min(left.endTimeInSeconds, right.endTimeInSeconds);
-  return Math.max(0, (end - start) * 1000);
 }
 
 function stripTags(text: string): string {
@@ -71,7 +66,7 @@ function isUsefulLocalChangedPair(input: {
   const shorter = Math.max(1, Math.min(beforeWordCount, afterWordCount));
   const longer = Math.max(beforeWordCount, afterWordCount);
   const wordRatio = longer / shorter;
-  const overlap = overlapMs(input.before, input.after);
+  const overlap = overlapSeconds(input.before, input.after) * 1000;
   const sharedTokenRatio = tokenOverlapRatio(input.beforeText, input.afterText);
 
   if (overlap < 120) {

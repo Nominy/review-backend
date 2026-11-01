@@ -1,5 +1,6 @@
 import DiffMatchPatch from "diff-match-patch";
 import type { Annotation } from "./types";
+import { overlapSeconds } from "./time-span";
 
 const dmp = new DiffMatchPatch();
 
@@ -412,11 +413,7 @@ function computeMatchScore(a: Annotation, b: Annotation): number {
     return 0;
   }
 
-  const overlapSec = Math.max(
-    0,
-    Math.min(a.endTimeInSeconds, b.endTimeInSeconds) -
-      Math.max(a.startTimeInSeconds, b.startTimeInSeconds)
-  );
+  const overlapSec = overlapSeconds(a, b);
 
   const aDuration = Math.max(0.001, a.endTimeInSeconds - a.startTimeInSeconds);
   const bDuration = Math.max(0.001, b.endTimeInSeconds - b.startTimeInSeconds);

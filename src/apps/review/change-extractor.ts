@@ -1,4 +1,5 @@
 import type { CategoryName, Change, ChangeType, PromptPacket } from "./types";
+import { overlapSeconds } from "./time-span";
 
 // Change types scope the template catalog included in each classification prompt.
 
@@ -116,9 +117,7 @@ function createTextChange(before: string, after: string, inlineDiff?: string): C
 }
 
 function sampleOverlapRatio(left: LocalTextSample, right: LocalTextSample): number {
-  const overlapStart = Math.max(left.startTimeInSeconds, right.startTimeInSeconds);
-  const overlapEnd = Math.min(left.endTimeInSeconds, right.endTimeInSeconds);
-  const overlap = Math.max(0, overlapEnd - overlapStart);
+  const overlap = overlapSeconds(left, right);
   const leftDuration = Math.max(0, left.endTimeInSeconds - left.startTimeInSeconds);
   const rightDuration = Math.max(0, right.endTimeInSeconds - right.startTimeInSeconds);
   const baseDuration = Math.max(0.001, Math.min(leftDuration, rightDuration));

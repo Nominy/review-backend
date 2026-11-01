@@ -1,4 +1,5 @@
 import { diffWords } from "./text-diff";
+import { overlapSeconds } from "./time-span";
 import type { Annotation, PromptPacket } from "./types";
 
 type StructuralDiffPromptPacket = NonNullable<PromptPacket["structuralDiff"]>;
@@ -98,11 +99,7 @@ function getOverlapDuration(left: DiffSegment, right: DiffSegment): number {
   if (left.processedRecordingId !== right.processedRecordingId) {
     return 0;
   }
-  return Math.max(
-    0,
-    Math.min(left.endTimeInSeconds, right.endTimeInSeconds) -
-      Math.max(left.startTimeInSeconds, right.startTimeInSeconds),
-  );
+  return overlapSeconds(left, right);
 }
 
 function overlaps(left: DiffSegment, right: DiffSegment): boolean {

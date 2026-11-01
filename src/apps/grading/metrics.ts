@@ -2,6 +2,7 @@ import { reviewEvidenceAnnotations } from "../../shared/guidelines";
 import { buildScoreCap } from "./policy";
 import { classifyStablePair, toPromptSample, type EditAtom } from "./edit-attribution";
 import { CATEGORIES, createCategoryRecord } from "../review/rules";
+import { overlapSeconds } from "../review/time-span";
 import type { Annotation, CategoryName, NormalizedState } from "../review/types";
 import type { PromptCategoryEvidence, PromptPacket } from "./types";
 
@@ -28,12 +29,6 @@ function clipText(text: string, maxLen: number): string {
   return `${text.slice(0, maxLen)}...`;
 }
 
-function overlapMs(a: Annotation, b: Annotation): number {
-  const start = Math.max(a.startTimeInSeconds, b.startTimeInSeconds);
-  const end = Math.min(a.endTimeInSeconds, b.endTimeInSeconds);
-  return Math.max(0, (end - start) * 1000);
-}
-
 function durationMs(annotation: Annotation): number {
   return Math.max(0, (annotation.endTimeInSeconds - annotation.startTimeInSeconds) * 1000);
 }
@@ -46,7 +41,7 @@ function buildLinks(oldAnnotations: Annotation[], newAnnotations: Annotation[]):
     for (const newSeg of newAnnotations) {
       // Restored grader: coincident speech on another track is not a matching segment.
       if (oldSeg.processedRecordingId !== newSeg.processedRecordingId) continue;
-      const overlap = overlapMs(oldSeg, newSeg);
+      const overlap = overlapSeconds(oldSeg, newSeg) * 1000;
       const minDuration = Math.min(durationMs(oldSeg), durationMs(newSeg));
       if (overlap < 120 || overlap < minDuration * 0.25) continue;
       oldToNew.get(oldSeg.id)!.push(newSeg.id);
