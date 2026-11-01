@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout, spyOn } from "bun:test";
 import { createApp, MAX_JSON_REQUEST_BODY_BYTES } from "./app";
 import { clearDraftSessionsForTest } from "./apps/drafting/session-store";
 import { createReviewSession, getReviewSession, updateReviewSession } from "./apps/review/review-sessions";
@@ -13,6 +13,11 @@ import { join } from "node:path";
 
 const originalFetch = globalThis.fetch;
 const originalDraftStreamKeepaliveMs = process.env.DRAFT_STREAM_KEEPALIVE_MS;
+
+// These tests drive whole requests through the session file store. Every async fs call waits for a pool thread,
+// which on a loaded Windows host took up to ~1s each, so a ~15-call session flow outran the 5s default timeout;
+// the timed-out test then kept running into the next one with its console spy still installed.
+setDefaultTimeout(30_000);
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
