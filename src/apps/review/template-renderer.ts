@@ -1,14 +1,17 @@
 import { CATEGORIES } from "./rules";
-import { getTemplateRegistry, sortTemplates, type LoadedTemplateRegistry } from "./template-registry";
-import type { CategoryName, FeedbackItem, ReviewTemplate } from "./types";
+import { createCategoryRecord, sortTemplates, type LoadedTemplateRegistry } from "./template-registry";
+import type { FeedbackItem, ReviewTemplate } from "./types";
 
-export function clipNote(note: string, maxLen = 500): string {
+const MAX_NOTE_LENGTH = 500;
+
+/** Trims a note to at most 500 characters, cutting at the last word boundary when there is one. */
+export function clipNote(note: string): string {
   const clean = note.trim();
-  if (clean.length <= maxLen) {
+  if (clean.length <= MAX_NOTE_LENGTH) {
     return clean;
   }
 
-  const candidate = clean.slice(0, maxLen);
+  const candidate = clean.slice(0, MAX_NOTE_LENGTH);
   const cutIndex = candidate.lastIndexOf(" ");
   if (cutIndex >= 0) {
     return candidate.slice(0, cutIndex).trim();
@@ -30,13 +33,8 @@ function pickTemplateVariant(template: ReviewTemplate, reviewActionId: string): 
   if (!variants.length) {
     return "";
   }
-  if (variants.length === 1) {
-    return variants[0];
-  }
-
-  const seed = `${reviewActionId}:${template.id}`;
-  const index = hash32(seed) % variants.length;
-  return variants[index];
+  // Stable per review and template, so regenerating feedback never reshuffles the wording.
+  return variants[hash32(`${reviewActionId}:${template.id}`) % variants.length];
 }
 
 export function renderTemplateOpinionText(
@@ -49,54 +47,37 @@ export function renderTemplateOpinionText(
 export function renderFeedbackFromTemplateMatches(
   reviewActionId: string,
   matchedTemplateIds: string[],
-  registry: LoadedTemplateRegistry = getTemplateRegistry()
+  registry: LoadedTemplateRegistry
 ): {
   feedback: FeedbackItem[];
   matchedTemplateIds: string[];
 } {
-  const seen = new Set<string>();
-  const matchedTemplatesByCategory = CATEGORIES.reduce((acc, category) => {
-    acc[category] = [];
-    return acc;
-  }, {} as Record<CategoryName, ReviewTemplate[]>);
+  const matchedTemplatesByCategory = createCategoryRecord<ReviewTemplate[]>(() => []);
   const normalizedMatchedTemplateIds: string[] = [];
 
   for (const rawId of matchedTemplateIds) {
-    if (typeof rawId !== "string") {
-      continue;
-    }
     const templateId = rawId.trim();
-    if (!templateId || seen.has(templateId)) {
-      continue;
-    }
     const template = registry.templatesById.get(templateId);
-    if (!template) {
+    if (!template || normalizedMatchedTemplateIds.includes(templateId)) {
       continue;
     }
-
-    seen.add(templateId);
     normalizedMatchedTemplateIds.push(templateId);
     matchedTemplatesByCategory[template.category].push(template);
   }
 
-  const feedback: FeedbackItem[] = [];
-
-  for (const category of CATEGORIES) {
-    const matches = [...matchedTemplatesByCategory[category]].sort(sortTemplates);
-    const baseNote = matches.length
-      ? matches.map((template) => pickTemplateVariant(template, reviewActionId)).filter(Boolean).join(" ")
-      : registry.defaultTextByCategory[category];
-    const note = clipNote(baseNote);
-
-    feedback.push({
-      category,
-      score: 1,
-      note
-    });
-  }
-
   return {
-    feedback,
+    feedback: CATEGORIES.map((category) => {
+      const matches = matchedTemplatesByCategory[category].sort(sortTemplates);
+      return {
+        category,
+        score: 1,
+        note: clipNote(
+          matches.length
+            ? matches.map((template) => pickTemplateVariant(template, reviewActionId)).filter(Boolean).join(" ")
+            : registry.defaultTextByCategory[category]
+        )
+      };
+    }),
     matchedTemplateIds: normalizedMatchedTemplateIds
   };
 }

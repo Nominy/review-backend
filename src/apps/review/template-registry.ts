@@ -33,11 +33,8 @@ const DEFAULT_TEMPLATE_DIR = fileURLToPath(new URL("./default-templates/", impor
 
 let cachedRegistry: LoadedTemplateRegistry | null = null;
 
-function createCategoryRecord<T>(factory: () => T): Record<CategoryName, T> {
-  return CATEGORIES.reduce((acc, category) => {
-    acc[category] = factory();
-    return acc;
-  }, {} as Record<CategoryName, T>);
+export function createCategoryRecord<T>(factory: (category: CategoryName) => T): Record<CategoryName, T> {
+  return Object.fromEntries(CATEGORIES.map((category) => [category, factory(category)])) as Record<CategoryName, T>;
 }
 
 function assertCategory(value: unknown, context: string): CategoryName {
@@ -211,7 +208,6 @@ export function buildTemplateRegistry(templateFiles: TemplateRegistryFile[]): Lo
   const templatesById = new Map<string, ReviewTemplate>();
   const templatesByCategory = createCategoryRecord<ReviewTemplate[]>(() => []);
   const defaultTextByCategory = createCategoryRecord<string>(() => "");
-  const promptCatalog = createCategoryRecord<TemplatePromptEntry[]>(() => []);
   const seenCategories = new Set<CategoryName>();
   const versionParts: string[] = [];
 
@@ -239,7 +235,6 @@ export function buildTemplateRegistry(templateFiles: TemplateRegistryFile[]): Lo
 
       templatesById.set(template.id, fullTemplate);
       templatesByCategory[parsed.category].push(fullTemplate);
-      promptCatalog[parsed.category].push(toPromptEntry(fullTemplate));
     }
   }
 
@@ -251,21 +246,13 @@ export function buildTemplateRegistry(templateFiles: TemplateRegistryFile[]): Lo
       throw new Error(`Missing defaultText for category: ${category}`);
     }
     templatesByCategory[category].sort(sortTemplates);
-    promptCatalog[category].sort((left, right) => {
-      const leftTemplate = templatesById.get(left.id);
-      const rightTemplate = templatesById.get(right.id);
-      if (!leftTemplate || !rightTemplate) {
-        return left.id.localeCompare(right.id);
-      }
-      return sortTemplates(leftTemplate, rightTemplate);
-    });
   }
 
   return {
     templatesById,
     templatesByCategory,
     defaultTextByCategory,
-    promptCatalog,
+    promptCatalog: createCategoryRecord<TemplatePromptEntry[]>((category) => templatesByCategory[category].map(toPromptEntry)),
     registryVersion: versionParts.sort((a, b) => a.localeCompare(b)).join("|")
   };
 }

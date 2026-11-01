@@ -7,7 +7,7 @@ import { runDeterministicRules } from "./deterministic-rules";
 import { config } from "../../config";
 import { logReviewTextPair } from "./review-pair-logger";
 import { logReviewAnalytics } from "./analytics-logger";
-import { getTemplateRegistry, type LoadedTemplateRegistry } from "./template-registry";
+import { createCategoryRecord, getTemplateRegistry, type LoadedTemplateRegistry } from "./template-registry";
 import {
   createReviewSession as createStoredReviewSession,
   getReviewSession,
@@ -199,10 +199,7 @@ function recalculateSessionDerivedState(
   cards: ReviewSessionCard[]
 ): ReviewSessionRecord {
   const registry = getTemplateRegistry();
-  const notesByCategory = Object.fromEntries(CATEGORIES.map((category) => [category, [] as string[]])) as Record<
-    CategoryName,
-    string[]
-  >;
+  const notesByCategory = createCategoryRecord<string[]>(() => []);
   for (const card of cards) {
     const note = String(card.opinionText || "").trim();
     if (!card.matchedTemplateId || !note) {
