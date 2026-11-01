@@ -68,7 +68,7 @@ function isTransientTransportError(error: unknown): boolean {
 
 function parseSseChatResponse(
   text: string,
-  status = 200
+  status: number
 ): { content: string; finishReason: string; error: OpenRouterError | null; chunkCount: number } | null {
   if (!/^\s*(?::|data:)/.test(text)) {
     return null;
@@ -123,7 +123,6 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   }, ms);
   const onAbort = () => {
     clearTimeout(timeout);
-    signal.removeEventListener("abort", onAbort);
     reject(signal.reason);
   };
   signal.addEventListener("abort", onAbort, { once: true });
@@ -154,21 +153,18 @@ async function requestOpenRouterChatCore(
   args: Parameters<typeof requestOpenRouterChat>[0],
   signal: AbortSignal
 ): Promise<string> {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= TRANSIENT_TRANSPORT_ATTEMPTS; attempt += 1) {
+  for (let attempt = 1; ; attempt += 1) {
     signal.throwIfAborted();
     try {
       return await performOpenRouterChatAttempt(args, signal);
     } catch (error) {
       signal.throwIfAborted();
-      lastError = error;
       if (attempt >= TRANSIENT_TRANSPORT_ATTEMPTS || !isTransientTransportError(error)) {
         throw error;
       }
       await sleep(500 * attempt, signal);
     }
   }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 async function performOpenRouterChatAttempt(
@@ -209,13 +205,6 @@ async function performOpenRouterChatAttempt(
   }
 
   const sse = parseSseChatResponse(text, response.status);
-  const json = sse ? null : (parseMaybeJson(text) as Record<string, unknown> | null);
-  if (!sse && !json) {
-    throw new Error(
-      `OpenRouter returned non-JSON payload (HTTP ${response.status}): ${text.trim().slice(0, 200) || "<empty body>"}`
-    );
-  }
-
   if (sse) {
     if (sse.error) {
       throw sse.error;
@@ -233,12 +222,18 @@ async function performOpenRouterChatAttempt(
     return sse.content;
   }
 
-  const upstreamError = parseOpenRouterErrorPayload(json!, response.status);
+  const json = parseMaybeJson(text) as Record<string, unknown> | null;
+  if (!json) {
+    throw new Error(
+      `OpenRouter returned non-JSON payload (HTTP ${response.status}): ${text.trim().slice(0, 200) || "<empty body>"}`
+    );
+  }
+  const upstreamError = parseOpenRouterErrorPayload(json, response.status);
   if (upstreamError) {
     throw upstreamError;
   }
 
-  const choice = (json!.choices as Array<Record<string, unknown>> | undefined)?.[0];
+  const choice = (json.choices as Array<Record<string, unknown>> | undefined)?.[0];
   const content = normalizeContent((choice?.message as Record<string, unknown> | undefined)?.content);
   if (!content.trim()) {
     const finishReason = typeof choice?.finish_reason === "string" ? choice.finish_reason : "";
@@ -253,7 +248,6 @@ async function performOpenRouterChatAttempt(
 }
 
 export function parseMaybeJson(text: string): unknown | null {
-  if (typeof text !== "string") return null;
   const trimmed = text.trim();
   if (!trimmed) return null;
   try {

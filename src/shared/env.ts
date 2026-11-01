@@ -11,11 +11,12 @@ function unquote(value: string): string {
   return value;
 }
 
-function parseEnvFile(content: string): Array<[string, string]> {
-  const lines = content.split(/\r?\n/);
-  const pairs: Array<[string, string]> = [];
+/** Loads KEY=value lines from a file in the working directory; variables already set win. */
+export function loadEnvFile(fileName: string): void {
+  const fullPath = resolve(process.cwd(), fileName);
+  if (!existsSync(fullPath)) return;
 
-  for (const rawLine of lines) {
+  for (const rawLine of readFileSync(fullPath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
 
@@ -23,24 +24,10 @@ function parseEnvFile(content: string): Array<[string, string]> {
     const sep = normalized.indexOf("=");
     if (sep <= 0) continue;
 
+    // Lines are trimmed and sep > 0, so the key is never empty.
     const key = normalized.slice(0, sep).trim();
-    const value = unquote(normalized.slice(sep + 1).trim());
-    if (!key) continue;
-
-    pairs.push([key, value]);
-  }
-
-  return pairs;
-}
-
-export function loadEnvFile(fileName = ".env"): void {
-  const fullPath = resolve(process.cwd(), fileName);
-  if (!existsSync(fullPath)) return;
-
-  const content = readFileSync(fullPath, "utf8");
-  for (const [key, value] of parseEnvFile(content)) {
     if (process.env[key] === undefined) {
-      process.env[key] = value;
+      process.env[key] = unquote(normalized.slice(sep + 1).trim());
     }
   }
 }
