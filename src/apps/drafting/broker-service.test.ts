@@ -155,6 +155,8 @@ describe("reviewRedistributionsWithModel", () => {
       expect.stringContaining("Group id: group-2")
     ]);
     expect(pendingResponses[0].body.messages[0].content).toContain("Return JSON only");
+    // Helper sends 0-based segment positions; the prompt promises (and the parser accepts) 1-based indexes.
+    expect(pendingResponses[0].body.messages[1].content).toContain("- s1: index=1,");
     expect(pendingResponses[0].body.service_tier).toBe("flex");
     expect(response.results).toEqual([
       {

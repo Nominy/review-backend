@@ -98,8 +98,8 @@ function buildRedistributionUserPrompt(group: BrokerRedistributionGroup): string
     "",
     "Segments:",
     ...group.segments.map(
-      (segment) =>
-        `- ${segment.id}: index=${segment.index}, time=${segment.startSeconds ?? "unknown"}-${segment.endSeconds ?? "unknown"}s, current=${JSON.stringify(segment.text)}`
+      (segment, position) =>
+        `- ${segment.id}: index=${position + 1}, time=${segment.startSeconds ?? "unknown"}-${segment.endSeconds ?? "unknown"}s, current=${JSON.stringify(segment.text)}`
     ),
     "",
     "Draft allocations:",
