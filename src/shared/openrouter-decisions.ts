@@ -27,24 +27,20 @@ export async function requestOpenRouterDecisions(input: {
   state: unknown[];
   questions: Record<string, DecisionQuestion>;
   title: string;
-  signal?: AbortSignal;
 }): Promise<DecisionResult> {
   const key = input.apiKey.trim();
   if (!key || /[\s\u0000-\u001f\u007f]/u.test(key)) throw new Error('A valid OpenRouter API key is required.');
   const questionIds = Object.keys(input.questions);
   if (!questionIds.length) return { choices: {}, rawContent: JSON.stringify({ answers: {} }), model: input.model };
-  const timeout = AbortSignal.timeout(180_000);
-  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
   let response: Response;
   try {
     response = await fetch('https://openrouter.ai/api/alpha/decisions', {
       method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json',
         Accept: 'application/json', 'X-Title': input.title },
       body: JSON.stringify({ model: input.model, state: input.state, questions: input.questions, provider: { allow_fallbacks: false } }),
-      signal, redirect: 'error'
+      signal: AbortSignal.timeout(180_000), redirect: 'error'
     });
   } catch {
-    input.signal?.throwIfAborted();
     throw new OpenRouterError(502, 'OpenRouter decision request failed or timed out. No automatic paid retry was made.');
   }
   if (!response.ok) throw new OpenRouterError(response.status, `OpenRouter decision request failed (HTTP ${response.status}). No automatic paid retry was made.`);
