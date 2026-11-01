@@ -4,24 +4,27 @@
   const workspace = $('reviewWorkspace'), body = $('workspaceBody'), studio = $('reviewStudio'), dock = $('reviewDock');
   const cards = [...document.querySelectorAll('.studio-window')];
   const key = 'babel-template-lab-layout-v1';
-  const mobile = () => matchMedia('(max-width: 760px)').matches;
+  const narrow = matchMedia('(max-width: 760px)');
+  const mobile = () => narrow.matches;
   const clamp = (value, min, max) => Math.max(min, Math.min(Math.max(min, max), value));
   const heights = { prompts: 340, context: 260, published: 300, tuned: 260 };
-  let activeSection = 'dashboard', width = 520, sequence = 10, dragging = null, persistTimer;
+  const defaultHeight = card => heights[card.dataset.windowId];
+  const cardById = id => cards.find(card => card.dataset.windowId === id);
+  let width = 520, sequence = 10, dragging = null, persistTimer, restored = false;
   let saved;
   try { saved = JSON.parse(localStorage.getItem(key)); } catch (_) {}
   if (Number.isFinite(saved?.width)) width = clamp(saved.width, 360, 900);
 
   function announce(text) { $('layoutAnnouncement').textContent = text; }
   function setSection(section, updateHash = true) {
-    activeSection = section === 'templates' ? 'templates' : 'dashboard';
-    $('dashboardSection').hidden = activeSection !== 'dashboard';
-    $('templatesSection').hidden = activeSection !== 'templates';
+    const active = section === 'templates' ? 'templates' : 'dashboard';
+    $('dashboardSection').hidden = active !== 'dashboard';
+    $('templatesSection').hidden = active !== 'templates';
     document.querySelectorAll('[data-section]').forEach(button => {
-      if (button.dataset.section === activeSection) button.setAttribute('aria-current', 'page');
+      if (button.dataset.section === active) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });
-    if (updateHash) history.replaceState(null, '', '#' + activeSection);
+    if (updateHash) history.replaceState(null, '', '#' + active);
   }
   document.querySelectorAll('[data-section]').forEach(button => button.addEventListener('click', () => setSection(button.dataset.section)));
   window.addEventListener('hashchange', () => setSection(location.hash.slice(1), false));
@@ -54,10 +57,11 @@
   });
 
   function setWidth(value) {
-    width = clamp(value, 360, Math.min(900, body.clientWidth - 280));
+    const max = Math.min(900, body.clientWidth - 280);
+    width = clamp(value, 360, max);
     body.style.setProperty('--studio-width', width + 'px');
     $('studioResize').setAttribute('aria-valuenow', String(Math.round(width)));
-    $('studioResize').setAttribute('aria-valuemax', String(Math.max(360, Math.min(900, body.clientWidth - 280))));
+    $('studioResize').setAttribute('aria-valuemax', String(Math.max(360, max)));
   }
   function openReview() {
     studio.hidden = false; body.classList.add('review-open');
@@ -93,7 +97,7 @@
       floating: card.classList.contains('is-floating'), collapsed: card.classList.contains('is-collapsed'),
       x: parseFloat(card.style.left) || 0, y: parseFloat(card.style.top) || 0,
       width: parseFloat(card.style.width) || 440,
-      height: card.classList.contains('is-collapsed') ? Number(card.dataset.expandedHeight) || heights[card.dataset.windowId] : card.offsetHeight || parseFloat(card.style.height) || heights[card.dataset.windowId]
+      height: card.classList.contains('is-collapsed') ? Number(card.dataset.expandedHeight) || defaultHeight(card) : card.offsetHeight || parseFloat(card.style.height) || defaultHeight(card)
     }]));
     saved = { width, order, windows };
     try { localStorage.setItem(key, JSON.stringify(saved)); }
@@ -106,7 +110,7 @@
     const rect = body.getBoundingClientRect();
     const old = card.getBoundingClientRect();
     const w = clamp(position.width || 460, 300, rect.width - 24);
-    const height = clamp(position.height || old.height || heights[card.dataset.windowId], 160, rect.height - 24);
+    const height = clamp(position.height || old.height || defaultHeight(card), 160, rect.height - 24);
     card.classList.add('is-floating'); body.append(card);
     Object.assign(card.style, {
       left: clamp(position.x ?? 24, 8, rect.width - w - 8) + 'px',
@@ -119,7 +123,7 @@
     const height = card.offsetHeight;
     card.classList.remove('is-floating'); dock.insertBefore(card, before);
     card.style.cssText = '';
-    if (!card.classList.contains('is-collapsed')) card.style.height = Math.max(180, height || heights[card.dataset.windowId]) + 'px';
+    if (!card.classList.contains('is-collapsed')) card.style.height = Math.max(180, height || defaultHeight(card)) + 'px';
     updateCardControls(card);
   }
   function updateCardControls(card) {
@@ -127,8 +131,8 @@
     const pop = card.querySelector('[data-window-action="float"], [data-window-action="dock"]');
     pop.dataset.windowAction = floating ? 'dock' : 'float';
     pop.textContent = floating ? '↙' : '↗';
-    pop.setAttribute('aria-label', (floating ? 'Dock ' : 'Float ') + cardName(card));
     pop.title = (floating ? 'Dock ' : 'Float ') + cardName(card);
+    pop.setAttribute('aria-label', pop.title);
     const collapse = card.querySelector('[data-window-action="collapse"]');
     collapse.textContent = card.classList.contains('is-collapsed') ? '+' : '−';
     collapse.setAttribute('aria-expanded', String(!card.classList.contains('is-collapsed')));
@@ -136,7 +140,7 @@
   for (const card of cards) {
     const name = cardName(card);
     card.querySelector('.window-actions').innerHTML = `<button type="button" class="secondary icon-button" data-window-action="float" aria-label="Float ${name}" title="Float panel">↗</button><button type="button" class="secondary icon-button" data-window-action="collapse" aria-label="Collapse or expand ${name}" aria-expanded="true" title="Collapse or expand">−</button><details class="window-menu"><summary aria-label="More ${name} panel controls" title="More panel controls">⋯</summary><div><button type="button" class="secondary" data-window-action="up">Move earlier</button><button type="button" class="secondary" data-window-action="down">Move later</button><button type="button" class="secondary" data-window-action="grow">Make taller</button><button type="button" class="secondary" data-window-action="shrink">Make shorter</button></div></details>`;
-    card.style.height = heights[card.dataset.windowId] + 'px';
+    card.style.height = defaultHeight(card) + 'px';
     card.addEventListener('pointerdown', () => { if (card.classList.contains('is-floating')) card.style.zIndex = String(++sequence); });
     card.addEventListener('click', event => {
       const control = event.target.closest('[data-window-action]');
@@ -146,7 +150,7 @@
       if (action === 'dock') dockCard(card);
       if (action === 'collapse') {
         if (card.classList.contains('is-collapsed')) {
-          card.classList.remove('is-collapsed'); card.style.height = (Number(card.dataset.expandedHeight) || heights[card.dataset.windowId]) + 'px';
+          card.classList.remove('is-collapsed'); card.style.height = (Number(card.dataset.expandedHeight) || defaultHeight(card)) + 'px';
         } else {
           card.dataset.expandedHeight = String(card.offsetHeight); card.classList.add('is-collapsed');
         }
@@ -210,17 +214,16 @@
   window.addEventListener('blur', () => finishDrag(true));
 
   function confineWindows() {
-    if (!workspace.open || !body.clientWidth) return;
+    if (!workspace.open || !body.clientWidth || mobile()) return;
     for (const card of cards.filter(card => card.classList.contains('is-floating'))) {
-      if (mobile()) continue;
       card.style.width = clamp(parseFloat(card.style.width) || 460, 300, body.clientWidth - 24) + 'px';
       card.style.left = clamp(parseFloat(card.style.left) || 0, 8, body.clientWidth - card.offsetWidth - 8) + 'px';
       card.style.top = clamp(parseFloat(card.style.top) || 0, 8, body.clientHeight - 44) + 'px';
     }
   }
   function restore() {
-    if (saved?.order && Array.isArray(saved.order)) for (const id of saved.order) {
-      const card = cards.find(card => card.dataset.windowId === id); if (card) dock.append(card);
+    if (Array.isArray(saved?.order)) for (const id of saved.order) {
+      const card = cardById(id); if (card) dock.append(card);
     }
     for (const card of cards) {
       const value = saved?.windows?.[card.dataset.windowId];
@@ -230,12 +233,12 @@
         x: Number.isFinite(value.x) ? value.x : 24, y: Number.isFinite(value.y) ? value.y : 24,
         width: Number.isFinite(value.width) ? value.width : 460, height: Number.isFinite(value.height) ? value.height : 300
       });
-      if (value.collapsed) { card.dataset.expandedHeight = String(value.height || heights[card.dataset.windowId]); card.classList.add('is-collapsed'); }
+      if (value.collapsed) { card.dataset.expandedHeight = String(value.height || defaultHeight(card)); card.classList.add('is-collapsed'); }
       updateCardControls(card);
     }
   }
   function reset() {
-    for (const card of cards) { card.classList.remove('is-collapsed'); dockCard(card); card.style.height = heights[card.dataset.windowId] + 'px'; updateCardControls(card); }
+    for (const card of cards) { card.classList.remove('is-collapsed'); dockCard(card); card.style.height = defaultHeight(card) + 'px'; updateCardControls(card); }
     setWidth(520); openReview(); $('layoutPreset').value = 'review'; persist(); announce('Default review layout restored.');
   }
   $('resetLayout').addEventListener('click', reset);
@@ -245,7 +248,7 @@
     if (value === 'review') { reset(); return; }
     reset(); $('layoutPreset').value = 'compare';
     if (mobile()) {
-      for (const id of ['published', 'tuned']) dock.append(cards.find(card => card.dataset.windowId === id));
+      for (const id of ['published', 'tuned']) dock.append(cardById(id));
       dock.scrollTop = dock.scrollHeight; announce('Scroll through the original and tuned responses.'); return;
     }
     setWidth(Math.min(520, body.clientWidth * .36));
@@ -253,7 +256,7 @@
     const w = sideBySide ? available / 2 : Math.max(300, available + 12);
     const height = sideBySide ? body.clientHeight * .62 : (body.clientHeight - 36) / 2;
     for (const [index, id] of ['published', 'tuned'].entries()) {
-      floatCard(cards.find(card => card.dataset.windowId === id), {
+      floatCard(cardById(id), {
         x: sideBySide ? 16 + index * (w + 12) : 16,
         y: sideBySide ? Math.max(12, body.clientHeight * .32) : 12 + index * (height + 12), width: w, height
       });
@@ -275,7 +278,7 @@
     setWidth(event.key === 'Home' ? 360 : event.key === 'End' ? 900 : width + (event.key === 'ArrowLeft' ? 32 : -32)); persist();
   });
   window.addEventListener('resize', () => { if (!studio.hidden) { setWidth(width); confineWindows(); } });
-  matchMedia('(max-width: 760px)').addEventListener('change', event => {
+  narrow.addEventListener('change', event => {
     if (event.matches) {
       for (const card of cards.filter(card => card.classList.contains('is-floating'))) dockCard(card);
     } else if (workspace.open) {
@@ -284,11 +287,9 @@
     syncMobileFocus();
     if (event.matches && !studio.hidden) $('closeReview').focus();
   });
-  let restored = false;
   window.labLayout = {
-    openReview, closeReview, saveLayout: persist,
+    closeReview, saveLayout: persist,
     onTaskOpen() { closeReview(); if (!restored) { restore(); restored = true; } },
-    onTaskClose() { finishDrag(true); closeReview(); setSection('dashboard'); },
-    syncSection() { setSection(activeSection, false); }
+    onTaskClose() { finishDrag(true); closeReview(); setSection('dashboard'); }
   };
 })();
