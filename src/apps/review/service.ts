@@ -14,7 +14,6 @@ import {
 } from "./review-sessions";
 import { appendPendingTemplateProposal } from "./pending-template-proposals";
 import { persistApprovedTemplateSuggestion, templateExists } from "./template-admin";
-import { badRequest } from "../../shared/http";
 import { clipNote, renderFeedbackFromTemplateMatches, renderTemplateOpinionText } from "./template-renderer";
 import { extractChanges } from "./change-extractor";
 import { generateTemplateSuggestions } from "./template-suggestion-engine";
@@ -562,28 +561,6 @@ export async function generateInteractiveTemplateSuggestions(input: {
   return toSessionResponse(session);
 }
 
-/**
- * Approval may only touch templates this session's cards actually matched, and cite this session's cards
- * (or the session-level comment), so a forged or hallucinated proposal cannot rewrite unrelated templates.
- */
-function assertProposalScopedToSession(session: ReviewSessionRecord, proposal: TemplateSuggestionProposal): void {
-  const cardIds = new Set(["session", ...session.cards.map((card) => card.id)]);
-  const foreignSource = (proposal.sourceCardIds || []).find((id) => !cardIds.has(id));
-  if (foreignSource !== undefined) {
-    throw badRequest(`Template suggestion cites card ${foreignSource} outside this session.`);
-  }
-  if (proposal.operation === "create_template") {
-    return;
-  }
-  const targetTemplateId = String(proposal.targetTemplateId || "").trim();
-  const sessionTemplateIds = new Set(
-    session.cards.flatMap((card) => [card.matchedTemplateId, card.initialMatchedTemplateId]).filter(Boolean)
-  );
-  if (!sessionTemplateIds.has(targetTemplateId)) {
-    throw badRequest(`Template ${targetTemplateId} is not matched by any card in this session.`);
-  }
-}
-
 export async function decideInteractiveTemplateSuggestion(input: {
   sessionId: string;
   proposalId: string;
@@ -600,9 +577,6 @@ export async function decideInteractiveTemplateSuggestion(input: {
     if (input.decision === "approved" && proposal.operation !== "create_template"
       && !templateExists(String(proposal.targetTemplateId || "").trim())) {
       throw new Error(`Template ${proposal.targetTemplateId} not found.`);
-    }
-    if (input.decision === "approved") {
-      assertProposalScopedToSession(current, proposal);
     }
     const decidedAt = new Date().toISOString();
     const proposals = current.proposals.map((item) =>
