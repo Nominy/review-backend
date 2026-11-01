@@ -40,24 +40,12 @@ function buildScopedCatalog(
   fullCatalog: TemplatePromptCatalog
 ): string {
   const relevant = getRelevantCategories(changes);
-
-  const sections: string[] = [];
-
-  for (const category of Object.keys(fullCatalog) as Array<keyof TemplatePromptCatalog>) {
-    if (!relevant.has(category)) continue;
-
-    const templates = fullCatalog[category];
-    if (!templates || templates.length === 0) continue;
-
-    const lines = templates.map((t) => `  - ${t.id}: ${t.description}`);
-    sections.push(`${CATEGORY_LABELS[category]} (${category}):\n${lines.join("\n")}`);
-  }
-
-  if (sections.length === 0) {
-    return "(подходящих шаблонов нет)";
-  }
-
-  return sections.join("\n\n");
+  const sections = (Object.keys(fullCatalog) as Array<keyof TemplatePromptCatalog>)
+    .filter((category) => relevant.has(category) && fullCatalog[category].length)
+    .map((category) =>
+      `${CATEGORY_LABELS[category]} (${category}):\n${fullCatalog[category].map((t) => `  - ${t.id}: ${t.description}`).join("\n")}`
+    );
+  return sections.length ? sections.join("\n\n") : "(подходящих шаблонов нет)";
 }
 
 function buildUserPrompt(
