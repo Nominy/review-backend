@@ -663,6 +663,63 @@ describe("createApp", () => {
     }
   });
 
+  it("keeps the newer template suggestion list when an older overlapping generation finishes last", async () => {
+    const logged = spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(join(tmpdir(), "review-session-suggestions-"));
+    const previous = { sessionsDir: config.reviewSessionsDir, testMode: config.openRouterTestMode, templates: process.env.TEMPLATE_REGISTRY_DIR };
+    config.reviewSessionsDir = join(directory, "sessions");
+    config.openRouterTestMode = true;
+    process.env.TEMPLATE_REGISTRY_DIR = join(directory, "templates");
+    resetTemplateRegistryCache();
+    const state = (actionId: string, actionLevel: number) => ({
+      actionId, actionLevel, actionDecision: "", annotations: [], recordings: [], lintErrors: [], capturedAt: ""
+    });
+    const proposal = (title: string) => ({
+      operation: "create_template", category: "Word Accuracy", title, description: "d", reportTexts: ["r"], reason: "why", sourceCardIds: ["session"]
+    });
+    const releases: Array<() => void> = [];
+    try {
+      const app = createApp();
+      const post = (path: string, body: unknown) => app.handle(new Request(`http://localhost/api/review/sessions${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-OpenRouter-Key": "sk-or-unit" },
+        body: JSON.stringify(body)
+      }));
+      const created = await (await post("", { reviewActionId: "action-2", original: state("action-1", 1), current: state("action-2", 2) })).json();
+      await post(`/${created.sessionId}/comments`, { sessionComment: "needs a template" });
+      config.openRouterTestMode = false;
+      const titles = ["Older", "Newer"];
+      globalThis.fetch = (async () => {
+        const title = titles.shift()!;
+        const { promise, resolve } = Promise.withResolvers<void>();
+        releases.push(resolve);
+        await promise;
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ proposals: [proposal(title)] }) } }] }));
+      }) as unknown as typeof fetch;
+
+      const older = post(`/${created.sessionId}/template-suggestions`, {});
+      while (releases.length < 1) await delay(1);
+      const newer = post(`/${created.sessionId}/template-suggestions`, {});
+      while (releases.length < 2) await delay(1);
+      releases[1]();
+      expect((await newer).status).toBe(200);
+      releases[0]();
+      expect((await older).status).toBe(200);
+
+      const stored = await getReviewSession(config.reviewSessionsDir, created.sessionId);
+      expect(stored?.proposals.map((item) => item.title)).toEqual(["Newer"]);
+    } finally {
+      for (const release of releases) release();
+      logged.mockRestore();
+      config.reviewSessionsDir = previous.sessionsDir;
+      config.openRouterTestMode = previous.testMode;
+      if (previous.templates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
+      else process.env.TEMPLATE_REGISTRY_DIR = previous.templates;
+      resetTemplateRegistryCache();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("caps JSON bodies outside drafting so oversized payloads never reach the analytics log", async () => {
     const logged = spyOn(console, "log").mockImplementation(() => {});
     const directory = mkdtempSync(join(tmpdir(), "review-body-limit-"));

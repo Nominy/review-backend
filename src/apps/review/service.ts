@@ -518,23 +518,45 @@ export async function clearInteractiveReviewSessionCardTemplateMatch(input: {
   return toSessionResponse(session);
 }
 
+/** Per-session suggestion generations in flight; `applied` is the sequence whose list the session holds. */
+const suggestionGenerations = new Map<string, { inFlight: number; applied: number }>();
+let suggestionGenerationSequence = 0;
+
 export async function generateInteractiveTemplateSuggestions(input: {
   sessionId: string;
 }, apiKey: string): Promise<CreateReviewSessionResponse> {
-  const proposals = await generateTemplateSuggestions({
-    session: await requireSession(input.sessionId),
-    openRouterApiKey: apiKey,
-    testMode: config.openRouterTestMode
-  });
+  const sequence = ++suggestionGenerationSequence;
+  const generations = suggestionGenerations.get(input.sessionId) ?? { inFlight: 0, applied: 0 };
+  suggestionGenerations.set(input.sessionId, generations);
+  generations.inFlight += 1;
+  let superseded = false;
+  let session: ReviewSessionRecord;
+  try {
+    const proposals = await generateTemplateSuggestions({
+      session: await requireSession(input.sessionId),
+      openRouterApiKey: apiKey,
+      testMode: config.openRouterTestMode
+    });
 
-  const session = await updateReviewSession(config.reviewSessionsDir, input.sessionId, (current) => ({
-    ...current,
-    proposals
-  }));
+    // An older request that finishes after a newer one must not replace the newer list.
+    session = await updateReviewSession(config.reviewSessionsDir, input.sessionId, (current) => {
+      if (sequence < generations.applied) {
+        superseded = true;
+        return current;
+      }
+      generations.applied = sequence;
+      return { ...current, proposals };
+    });
+  } finally {
+    generations.inFlight -= 1;
+    if (!generations.inFlight) suggestionGenerations.delete(input.sessionId);
+  }
 
-  await logSessionEvent(session, "template_suggestions_generated", {
-    proposalCount: session.proposals.length
-  }, { proposals: session.proposals });
+  if (!superseded) {
+    await logSessionEvent(session, "template_suggestions_generated", {
+      proposalCount: session.proposals.length
+    }, { proposals: session.proposals });
+  }
 
   return toSessionResponse(session);
 }
