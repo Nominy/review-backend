@@ -162,6 +162,12 @@ function sessionRouteStatus(error: unknown): number {
   return getErrorMessage(error).includes("not found") ? 404 : getErrorStatus(error, 500);
 }
 
+/** Unknown or malformed history IDs are 404s. */
+function isUnknownHistoryError(error: unknown): boolean {
+  const message = getErrorMessage(error);
+  return message.includes("not found") || message.includes("Invalid history ID");
+}
+
 /** Compares SHA-256 digests so timing reveals neither where a credential differs nor its length. */
 function credentialMatches(supplied: string, expected: string): boolean {
   const digest = (value: string) => createHash("sha256").update(value, "utf8").digest();
@@ -245,7 +251,7 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
       return savePromptSettings(body.settings, body.revision);
     })
   ).post('/api/templates-lab/replay', ({ headers, body, set }) =>
-    labApi(headers, set, (error) => getErrorStatus(error, 502), () =>
+    labApi(headers, set, (error) => getErrorStatus(error, isUnknownHistoryError(error) ? 404 : 502), () =>
       replayLabTask(body, isObject(body) && body.previewOnly === true ? '' : requestApiKey(headers), requestModel(headers)))
   );
   for (const [path, file] of Object.entries(TEMPLATES_LAB_FILES)) app.get(path, ({ headers, set }) => {
@@ -348,11 +354,7 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
       )
     )
     .get("/api/review-history/:historyId", ({ headers, params, set }) =>
-      labApi(headers, set, (error) => {
-        // Unknown or malformed history IDs are 404s.
-        const message = getErrorMessage(error);
-        return message.includes("not found") || message.includes("Invalid history ID") ? 404 : 500;
-      }, () => getLabTask(params.historyId))
+      labApi(headers, set, (error) => (isUnknownHistoryError(error) ? 404 : 500), () => getLabTask(params.historyId))
     )
     .get("/api/templates-lab/templates", ({ headers, set }) =>
       labApi(headers, set, getErrorStatus, listTemplatesLabData)

@@ -30,7 +30,11 @@ export async function replayLabTask(body: unknown, apiKey = '', model = config.r
   }
   const task = await getLabTask(input.historyId);
   if (input.kind === 'grader') {
-    validateGradingInput(task);
+    try {
+      validateGradingInput(task);
+    } catch (error) {
+      throw badRequest(getErrorMessage(error));
+    }
     const prompts = gradingPrompts(buildGradingPacket(task.original, task.current, task.reviewActionId));
     if (input.previewOnly) return { prompts: { ...prompts, systemPrompt: composeReviewSystemPrompt(input.systemPrompt) }, model };
     return generateGrades(task, undefined, input.systemPrompt, apiKey, model);

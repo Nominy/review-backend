@@ -78,6 +78,17 @@ it('reports an invalid classifier draft in a Lab replay as a client error', asyn
     await expect(replayLabTask({ historyId: '1', kind: 'classifier', systemPrompt: 'rule', categories: draft, previewOnly: true })).rejects.toMatchObject({ statusCode: 400 });
   }
 });
+it('reports Lab replays of unknown or ungradable history tasks as client errors, not upstream failures', async () => {
+  writeFileSync(config.analyticsLogPath, JSON.stringify(entry('not-a-uuid')));
+  const app = createApp();
+  const replay = (body: unknown) => app.handle(new Request('http://localhost/api/templates-lab/replay', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Basic ${btoa('lab:test')}` }, body: JSON.stringify(body)
+  }));
+  const ungradable = await replay({ historyId: '1', kind: 'grader', systemPrompt: 'rule', previewOnly: true });
+  expect({ status: ungradable.status, error: (await ungradable.json()).error }).toEqual({ status: 400, error: 'A valid reviewActionId is required.' });
+  const unknown = await replay({ historyId: '99', kind: 'grader', systemPrompt: 'rule', previewOnly: true });
+  expect({ status: unknown.status, error: (await unknown.json()).error }).toEqual({ status: 404, error: 'History entry not found.' });
+});
 it('protects recent history, prompt mutation and replay with Lab authentication', async () => {
   const app = createApp();
   for (const [path, method] of [['guidelines', 'GET'], ['recent', 'GET'], ['pin', 'POST'], ['prompts', 'GET'], ['prompts', 'POST'], ['replay', 'POST']]) {
