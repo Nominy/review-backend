@@ -60,11 +60,19 @@ export function getOrStartDraftSession(
   }
 
   // `start` runs on a later microtask, after `session` exists; refreshing updatedAt on settle keeps the TTL from completion.
+  // A failed draft is forgotten once settled, so joiners still share the in-flight error but a retry drafts again.
   const promise = Promise.resolve()
     .then(start)
-    .finally(() => {
-      session.updatedAt = Date.now();
-    });
+    .then(
+      (response) => {
+        session.updatedAt = Date.now();
+        return response;
+      },
+      (error: unknown) => {
+        if (draftSessions.get(sessionId) === session) draftSessions.delete(sessionId);
+        throw error;
+      }
+    );
   const session: DraftSession = { fingerprint, promise, updatedAt: now };
   draftSessions.set(sessionId, session);
   return promise;

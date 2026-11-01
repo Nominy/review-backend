@@ -430,6 +430,40 @@ describe("createApp", () => {
     expect(chatCalls).toBe(1);
   });
 
+  it("drafts again when a retry reuses the draftSessionId of a failed draft", async () => {
+    let chatCalls = 0;
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (!target.includes("/api/v1/chat/completions")) throw new Error(`Unexpected fetch ${target}`);
+      chatCalls += 1;
+      if (chatCalls === 1) {
+        return new Response(JSON.stringify({ error: { code: 404, message: "No endpoints for this model" } }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ rewrittenText: "Privet." }) } }] }));
+    }) as unknown as typeof fetch;
+    const payload = {
+      projectPreset: "ru-gold-2sp-v1",
+      jobId: "job-1",
+      draftSessionId: "session-retry",
+      rows: [{ rowId: "r1", speakerKey: "speaker-1", startSeconds: 0, endSeconds: 1, text: "privet", index: 0 }],
+      openRouterApiKey: "sk-or-test",
+      model: "google/gemini-3-flash-preview"
+    };
+    const app = createApp();
+    const generate = () => app.handle(new Request("http://localhost/api/draft/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }));
+
+    expect((await generate()).ok).toBe(false);
+    const retry = await generate();
+
+    expect(retry.status).toBe(200);
+    expect((await retry.json()).draftRows[0]).toMatchObject({ rowId: "r1", rewrittenText: "Privet." });
+    expect(chatCalls).toBe(2);
+  });
+
   it("keeps long-running draft streams alive while waiting for rows", async () => {
     process.env.DRAFT_STREAM_KEEPALIVE_MS = "1";
     globalThis.fetch = (async (url: string | URL | Request) => {
