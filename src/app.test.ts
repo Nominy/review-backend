@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createApp, MAX_JSON_REQUEST_BODY_BYTES } from "./app";
 import { clearDraftSessionsForTest } from "./apps/drafting/session-store";
+import { resetBuildInfoCacheForTest } from "./build-info";
 import { getTemplateRegistry, resetTemplateRegistryCache } from "./apps/review/template-registry";
 import { BACKEND_VERSION } from "./version";
 import { config } from "./config";
@@ -29,17 +30,37 @@ describe("createApp", () => {
   it("serves the health route with backend metadata", async () => {
     let requests = 0;
     globalThis.fetch = (async () => { requests++; throw new Error('Health must not call OpenRouter'); }) as unknown as typeof fetch;
+    // Deploys pin the build through GIT_COMMIT/GIT_BRANCH. Without them the route spawns git twice, which takes
+    // seconds per call on a loaded Windows host and blew the 5s test timeout.
+    const previous = { commit: process.env.GIT_COMMIT, branch: process.env.GIT_BRANCH };
+    process.env.GIT_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+    process.env.GIT_BRANCH = "main";
+    resetBuildInfoCacheForTest();
 
-    const response = await createApp().handle(new Request("http://localhost/health"));
-    const payload = await response.json();
+    try {
+      const response = await createApp().handle(new Request("http://localhost/health"));
+      const payload = await response.json();
 
-    expect(response.status).toBe(200);
-    expect(payload.ok).toBe(true);
-    expect(payload.service).toBe("babel-review-backend");
-    expect(payload.backendVersion).toEqual(BACKEND_VERSION);
-    expect(payload.credentialMode).toBe("user-key-required");
-    expect(payload).not.toHaveProperty("openRouterCredits");
-    expect(requests).toBe(0);
+      expect(response.status).toBe(200);
+      expect(payload.ok).toBe(true);
+      expect(payload.service).toBe("babel-review-backend");
+      expect(payload.backendVersion).toEqual(BACKEND_VERSION);
+      expect(payload.build).toEqual({
+        commit: "0123456789abcdef0123456789abcdef01234567",
+        shortCommit: "0123456789ab",
+        branch: "main",
+        source: "env"
+      });
+      expect(payload.credentialMode).toBe("user-key-required");
+      expect(payload).not.toHaveProperty("openRouterCredits");
+      expect(requests).toBe(0);
+    } finally {
+      if (previous.commit === undefined) delete process.env.GIT_COMMIT;
+      else process.env.GIT_COMMIT = previous.commit;
+      if (previous.branch === undefined) delete process.env.GIT_BRANCH;
+      else process.env.GIT_BRANCH = previous.branch;
+      resetBuildInfoCacheForTest();
+    }
   });
 
   it("keeps the review API mounted under the existing namespace", async () => {

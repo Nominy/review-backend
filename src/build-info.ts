@@ -40,3 +40,7 @@ export function getBuildInfo(): BuildInfo {
   };
   return cached;
 }
+
+export function resetBuildInfoCacheForTest(): void {
+  cached = undefined;
+}
