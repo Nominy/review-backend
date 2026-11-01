@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { readdir, stat, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { isObject } from "../../shared/http";
-import { createWriteLock, readJsonFile, writeJsonFile } from "../../shared/file-store";
+import { createWriteLock, isMissingFileError, readJsonFile, writeJsonFile } from "../../shared/file-store";
 import type {
   BabelDiffPayload,
   ChangeEvidence,
@@ -220,11 +221,39 @@ function parseSession(value: unknown): ReviewSessionRecord {
   };
 }
 
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const lastPruneAt = new Map<string, number>();
+
+/** Deletes session files not written for longer than `retentionMs`; sessions only serve the live review workflow. */
+async function pruneReviewSessions(directory: string, retentionMs: number, now: number): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch (error) {
+    if (isMissingFileError(error)) return;
+    throw error;
+  }
+  for (const name of names) {
+    if (!name.endsWith(".json") || !SESSION_ID.test(name.slice(0, -".json".length))) continue;
+    const path = resolve(directory, name);
+    try {
+      if (now - (await stat(path)).mtimeMs > retentionMs) await unlink(path);
+    } catch (error) {
+      if (!isMissingFileError(error)) throw error;
+    }
+  }
+}
+
+/**
+ * Stores a new session. With `retentionMs`, also queues (at most hourly per directory) deletion of sessions
+ * untouched for longer; the prune runs behind the write lock, so it never races an update.
+ */
 export async function createReviewSession(
   directory: string,
-  input: CreateSessionInput
+  input: CreateSessionInput,
+  retentionMs?: number
 ): Promise<ReviewSessionRecord> {
-  return withWriteLock(async () => {
+  const created = await withWriteLock(async () => {
     const now = new Date().toISOString();
     const session: ReviewSessionRecord = {
       sessionId: randomUUID(),
@@ -250,6 +279,15 @@ export async function createReviewSession(
     await writeJsonFile(sessionPath(directory, session.sessionId), session);
     return session;
   });
+
+  const now = Date.now();
+  if (retentionMs && now - (lastPruneAt.get(directory) ?? -Infinity) >= PRUNE_INTERVAL_MS) {
+    lastPruneAt.set(directory, now);
+    void withWriteLock(() => pruneReviewSessions(directory, retentionMs, now)).catch((error) => {
+      console.error("Failed to prune expired review sessions.", error);
+    });
+  }
+  return created;
 }
 
 async function readReviewSession(directory: string, sessionId: string): Promise<ReviewSessionRecord | null> {

@@ -25,6 +25,7 @@ export const config = {
   reviewDecisionModel: optionalEnv("REVIEW_DECISION_MODEL", DEFAULT_REVIEW_DECISION_MODEL),
   analyticsLogPath: optionalEnv("ANALYTICS_LOG_PATH", "logs/pm2/review-backend.out.log"),
   reviewSessionsDir: optionalEnv("REVIEW_SESSIONS_DIR", "data/review-sessions"),
+  reviewSessionRetentionDays: positiveIntegerEnv("REVIEW_SESSION_RETENTION_DAYS", 90),
   pendingTemplateProposalPath: optionalEnv(
     "PENDING_TEMPLATE_PROPOSAL_PATH",
     "data/prompt-lab/pending-template-proposals.json"

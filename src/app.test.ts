@@ -7,7 +7,7 @@ import { resetBuildInfoCacheForTest } from "./build-info";
 import { getTemplateRegistry, resetTemplateRegistryCache } from "./apps/review/template-registry";
 import { BACKEND_VERSION } from "./version";
 import { config } from "./config";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -569,6 +569,31 @@ describe("createApp", () => {
       const seen = await read;
       expect(seen?.updatedAt).toBe(updated.updatedAt);
       expect(seen?.comments.sessionComment).toBe("rewritten");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("deletes review session files older than the retention when a session is created", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "review-session-retention-"));
+    try {
+      const state = { actionId: "a", actionLevel: 1, actionDecision: "", recordings: [], lintErrors: [], capturedAt: "", annotations: [{ id: "a1", content: "x" }] };
+      const input = { reviewActionId: "r", original: state, current: state, prepared: {}, changes: [], cards: [], categoryFeedback: [], matchedTemplateIds: [], classifications: [] } as unknown as Parameters<typeof createReviewSession>[1];
+      const day = 24 * 60 * 60 * 1000;
+      const age = (days: number) => new Date(Date.now() - days * day);
+      const expired = await createReviewSession(directory, input);
+      const recent = await createReviewSession(directory, input);
+      utimesSync(join(directory, `${expired.sessionId}.json`), age(10), age(10));
+      utimesSync(join(directory, `${recent.sessionId}.json`), age(2), age(2));
+      writeFileSync(join(directory, "unrelated.json"), "{}");
+      utimesSync(join(directory, "unrelated.json"), age(10), age(10));
+
+      const created = await createReviewSession(directory, input, 5 * day);
+      // The prune is queued behind the creation on the same lock; this read is queued after it.
+      expect(await getReviewSession(directory, expired.sessionId)).toBeNull();
+      expect((await getReviewSession(directory, recent.sessionId))?.sessionId).toBe(recent.sessionId);
+      expect((await getReviewSession(directory, created.sessionId))?.sessionId).toBe(created.sessionId);
+      expect(existsSync(join(directory, "unrelated.json"))).toBe(true);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

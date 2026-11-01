@@ -406,7 +406,7 @@ export async function createInteractiveReviewSession(
     categoryFeedback: outcome.llm.feedback,
     matchedTemplateIds: outcome.llm.matchedTemplateIds,
     classifications: outcome.llm.classifications
-  });
+  }, config.reviewSessionRetentionDays * 24 * 60 * 60 * 1000);
 
   await safeLogAnalytics({
     eventType: "review_session_created",

@@ -11,6 +11,7 @@ const CONFIG_ENV_KEYS = [
   "DRAFT_MAX_REQUEST_BODY_MB",
   "ANALYTICS_LOG_PATH",
   "REVIEW_SESSIONS_DIR",
+  "REVIEW_SESSION_RETENTION_DAYS",
   "PENDING_TEMPLATE_PROPOSAL_PATH",
   "TEMPLATES_LAB_USERNAME",
   "TEMPLATES_LAB_PASSWORD"
@@ -114,5 +115,13 @@ describe("config", () => {
     const { config } = await importFreshConfig();
 
     expect(config.maxRequestBodySize).toBe(768 * 1024 * 1024);
+  });
+
+  it("keeps review sessions for 90 days unless overridden", async () => {
+    delete process.env.REVIEW_SESSION_RETENTION_DAYS;
+    expect((await importFreshConfig()).config.reviewSessionRetentionDays).toBe(90);
+
+    process.env.REVIEW_SESSION_RETENTION_DAYS = "7";
+    expect((await importFreshConfig()).config.reviewSessionRetentionDays).toBe(7);
   });
 });
