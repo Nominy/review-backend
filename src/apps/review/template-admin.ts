@@ -294,7 +294,7 @@ function applyPendingSuggestionsToDraftFiles(
           title: proposal.title,
           description: proposal.description,
           reportTexts,
-          // New suggestions rank ahead of every existing template in their category.
+          // New suggestions get the lowest priority in their category (listed last), like templates the Lab appends.
           priority: file.templates.length ? Math.min(...file.templates.map((candidate) => candidate.priority)) - 1 : 100,
           enabled: true
         });
