@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
   buildAudioCueBatchFfmpegArgs,
   buildAudioCueBatchPlan,
-  buildAudioCueTempPaths
+  buildAudioCueTempPaths,
+  selectAudioTracksForRow
 } from "./audio-cues";
-import type { DraftingTranscriptRowInput } from "./types";
+import type { AudioCueAudioTrackInput, DraftingTranscriptRowInput } from "./types";
 
 const baseRow: DraftingTranscriptRowInput = {
   rowId: "r1",
@@ -91,5 +92,18 @@ describe("audio cue slicing", () => {
     expect(filterGraph).toContain("atrim=start=148.47:duration=1.53");
     expect(args).toContain("tail.wav");
     expect(args).not.toContain("past-end.wav");
+  });
+
+  test("matches speaker lanes whose names differ only in non-Russian letters", () => {
+    const lane = (trackId: string, trackLabel: string): AudioCueAudioTrackInput => ({
+      trackId,
+      trackLabel,
+      fileName: `${trackId}.wav`,
+      mimeType: "audio/wav",
+      bytes: new Uint8Array([1])
+    });
+    const tracks = [lane("t1", "Zoé"), lane("t2", "Zoë")];
+
+    expect(selectAudioTracksForRow(tracks, { ...baseRow, speakerKey: "Zoé" }).map((track) => track.trackId)).toEqual(["t1"]);
   });
 });

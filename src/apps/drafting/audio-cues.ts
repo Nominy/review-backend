@@ -321,7 +321,8 @@ export async function sliceAudioTracksForRows({ tasks }: SliceAudioBatchArgs): P
   return { clipsByRowId, errorsByRowId };
 }
 
-function normalizeSpeakerKey(value: string | undefined): string {
+/** Normalizes speaker names/labels for matching rows to lanes ("Speaker 1" → "speaker-1"); keeps letters of any script. */
+export function normalizeSpeakerKey(value: string | undefined): string {
   const text = typeof value === "string" ? value.trim().toLocaleLowerCase() : "";
   if (!text) {
     return "";
@@ -332,7 +333,7 @@ function normalizeSpeakerKey(value: string | undefined): string {
     return `speaker-${speakerMatch[1]}`;
   }
 
-  return text.replace(/[^a-z0-9а-яё]+/giu, "-").replace(/^-+|-+$/gu, "");
+  return text.replace(/[^\p{L}0-9]+/gu, "-").replace(/^-+|-+$/gu, "");
 }
 
 function trackSpeakerKeys(track: AudioCueAudioTrackInput): Set<string> {

@@ -3,6 +3,7 @@ import { getErrorMessage } from "../../shared/http";
 import { OpenRouterError } from "../../shared/openrouter-client";
 import {
   loadAudioCueTagSystem,
+  normalizeSpeakerKey,
   selectAudioTracksForRow,
   sliceAudioTrackForRow,
   sliceAudioTracksForRows,
@@ -148,20 +149,6 @@ function normalizeReasoningEffort(value: GenerateDraftRequest["reasoningEffort"]
     : "low";
 }
 
-function normalizeTrackDedupeKey(value: string | undefined): string {
-  const text = typeof value === "string" ? value.trim().toLocaleLowerCase() : "";
-  if (!text) {
-    return "";
-  }
-
-  const speakerMatch = text.match(/\b(?:speaker|spk|sp)\s*[-_ ]?\s*(\d+)\b/u);
-  if (speakerMatch) {
-    return `speaker-${speakerMatch[1]}`;
-  }
-
-  return text.replace(/[^\p{L}0-9]+/giu, "-").replace(/^-+|-+$/gu, "");
-}
-
 function uniqueSelectedAudioTracks(
   audioTracks: AudioCueAudioTrackInput[],
   row: GenerateDraftRequest["rows"][number]
@@ -171,9 +158,9 @@ function uniqueSelectedAudioTracks(
 
   return selectedTracks.filter((track) => {
     const trackKey =
-      normalizeTrackDedupeKey(track.speakerKey) ||
-      normalizeTrackDedupeKey(track.trackLabel) ||
-      normalizeTrackDedupeKey(track.trackId) ||
+      normalizeSpeakerKey(track.speakerKey) ||
+      normalizeSpeakerKey(track.trackLabel) ||
+      normalizeSpeakerKey(track.trackId) ||
       track.trackId.trim();
     if (!trackKey) {
       return true;
