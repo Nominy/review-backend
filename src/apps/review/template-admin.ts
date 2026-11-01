@@ -1,15 +1,18 @@
 import { writeFileSync } from "node:fs";
 import { CATEGORIES } from "./rules";
 import {
+  buildTemplateRegistry,
   getTemplateRegistry,
   readTemplateRegistryFiles,
   resetTemplateRegistryCache,
   sortTemplates,
   validateTemplateId,
-  validateTemplateRegistryFileData
+  validateTemplateRegistryFileData,
+  type TemplateRegistryDiskSnapshot
 } from "./template-registry";
 import { config } from "../../config";
 import { createWriteLock } from "../../shared/file-store";
+import { getErrorStatus, isObject } from "../../shared/http";
 import {
   listPendingTemplateProposals,
   removePendingTemplateProposals
@@ -17,14 +20,10 @@ import {
 import type {
   CategoryName,
   PendingTemplateProposalQueueItem,
-  TemplateDefinition,
-  TemplateRegistryFile
+  TemplateDefinition
 } from "./types";
 
-type TemplateFileWithMeta = TemplateRegistryFile & {
-  fileName: string;
-  filePath: string;
-};
+type TemplateFileWithMeta = TemplateRegistryDiskSnapshot[number];
 
 type SaveTemplateDraftCategoryInput = {
   category: string;
@@ -79,16 +78,6 @@ const CYRILLIC_TO_LATIN: Record<string, string> = {
 
 const withWriteLock = createWriteLock();
 
-function withStatusCode(error: unknown, statusCode: number): Error & { statusCode: number } {
-  const normalized = error instanceof Error ? error : new Error(String(error));
-  return Object.assign(normalized, {
-    statusCode:
-      "statusCode" in normalized && Number.isInteger((normalized as { statusCode?: unknown }).statusCode)
-        ? Number((normalized as { statusCode?: unknown }).statusCode)
-        : statusCode
-  });
-}
-
 function assertCategory(value: unknown): CategoryName {
   if (typeof value !== "string") {
     throw new Error("category must be a string.");
@@ -115,59 +104,31 @@ function assertPositiveInteger(value: unknown, field: string): number {
   return parsed;
 }
 
+/** Validates every file and the set as a whole (one file per category, template IDs unique across files). */
 function normalizeTemplateFiles(files: TemplateFileWithMeta[]): TemplateFileWithMeta[] {
-  const validatedFiles = files.map((file) => {
-    const validated = validateTemplateRegistryFileData(file.fileName, {
-      category: file.category,
-      version: file.version,
-      defaultText: file.defaultText,
-      templates: file.templates
-    });
-
-    return {
-      ...validated,
-      fileName: file.fileName,
-      filePath: file.filePath
-    };
-  });
-
-  const seenCategories = new Set<CategoryName>();
-  const seenIds = new Set<string>();
-
-  for (const file of validatedFiles) {
-    if (seenCategories.has(file.category)) {
-      throw new Error(`Duplicate template file category: ${file.category}`);
-    }
-    seenCategories.add(file.category);
-
-    for (const template of file.templates) {
-      if (seenIds.has(template.id)) {
-        throw new Error(`Duplicate template id: ${template.id}`);
-      }
-      seenIds.add(template.id);
-    }
-  }
-
-  for (const category of CATEGORIES) {
-    if (!seenCategories.has(category)) {
-      throw new Error(`Missing template file for category: ${category}`);
-    }
-  }
-
+  const validatedFiles = files.map((file) => ({
+    ...validateTemplateRegistryFileData(file.fileName, file),
+    fileName: file.fileName,
+    filePath: file.filePath
+  }));
+  buildTemplateRegistry(validatedFiles);
   return validatedFiles;
 }
 
-function writeTemplateFiles(
-  files: TemplateFileWithMeta[],
-  categoriesToWrite?: Set<CategoryName>
-): string {
-  const normalizedFiles = normalizeTemplateFiles(files);
+/** Reads fresh, validated copies of the template files; callers may mutate them freely. */
+function readTemplateFiles(): TemplateFileWithMeta[] {
+  return normalizeTemplateFiles(readTemplateRegistryFiles());
+}
 
-  for (const file of normalizedFiles) {
-    if (categoriesToWrite && !categoriesToWrite.has(file.category)) {
+/** Writes the touched (already validated) category files and returns the resulting registry version. */
+function writeTemplateFiles(files: TemplateFileWithMeta[], touchedCategories: Set<CategoryName>): string {
+  if (!touchedCategories.size) {
+    return getTemplateRegistry().registryVersion;
+  }
+  for (const file of files) {
+    if (!touchedCategories.has(file.category)) {
       continue;
     }
-    const sortedTemplates = [...file.templates].sort(sortTemplates);
     writeFileSync(
       file.filePath,
       `${JSON.stringify(
@@ -175,7 +136,7 @@ function writeTemplateFiles(
           category: file.category,
           version: file.version,
           defaultText: file.defaultText,
-          templates: sortedTemplates
+          templates: [...file.templates].sort(sortTemplates)
         },
         null,
         2
@@ -206,21 +167,13 @@ function transliterateChar(char: string): string {
   if (/\s/.test(char) || /[.,/#!$%^&*;:{}=\-`~()"'?<>@[\]+\\|]/.test(char)) {
     return "_";
   }
-  const codePoint = char.codePointAt(0);
-  if (typeof codePoint === "number") {
-    return `u${codePoint.toString(16)}`;
-  }
-  return "_";
+  return `u${char.codePointAt(0)!.toString(16)}`;
 }
 
 function slugifyName(name: string): string {
-  const raw = Array.from(name.trim().toLowerCase())
-    .map((char) => transliterateChar(char))
-    .join("");
-
-  return raw
+  return Array.from(name.trim().toLowerCase(), transliterateChar)
+    .join("")
     .replace(/[^a-z0-9]+/g, "_")
-    .replace(/_+/g, "_")
     .replace(/^_+|_+$/g, "");
 }
 
@@ -233,20 +186,6 @@ function buildTemplateId(category: CategoryName, name: string): string {
     `${CATEGORY_PREFIXES[category]}.${slug}`,
     "generated template id"
   );
-}
-
-function getNextPriority(file: TemplateFileWithMeta): number {
-  if (!file.templates.length) {
-    return 100;
-  }
-  return Math.min(...file.templates.map((template) => template.priority)) - 1;
-}
-
-function cloneTemplateFiles(): TemplateFileWithMeta[] {
-  return readTemplateRegistryFiles().map((file) => ({
-    ...file,
-    templates: file.templates.map((template) => ({ ...template }))
-  }));
 }
 
 function findTemplateById(
@@ -292,22 +231,13 @@ function normalizeProposalReportTexts(value: unknown): string[] {
   return value.map((item) => normalizeProposalText(item)).filter(Boolean);
 }
 
-function haveSameReportTexts(left: unknown, right: unknown): boolean {
-  const normalizedLeft = normalizeProposalReportTexts(left);
-  const normalizedRight = normalizeProposalReportTexts(right);
-  if (normalizedLeft.length !== normalizedRight.length) {
-    return false;
-  }
-
-  return normalizedLeft.every((value, index) => value === normalizedRight[index]);
-}
-
 /** Whether the template already carries the proposal's title, description and report texts. */
 function hasProposalContent(template: TemplateDefinition, proposal: PendingTemplateProposalQueueItem["proposal"]): boolean {
   return (
     normalizeProposalText(template.title) === normalizeProposalText(proposal.title) &&
     normalizeProposalText(template.description) === normalizeProposalText(proposal.description) &&
-    haveSameReportTexts(template.reportTexts, proposal.reportTexts)
+    JSON.stringify(normalizeProposalReportTexts(template.reportTexts)) ===
+      JSON.stringify(normalizeProposalReportTexts(proposal.reportTexts))
   );
 }
 
@@ -338,61 +268,47 @@ export function findPersistedPendingSuggestionQueueIds(
     .map((item) => item.queueId);
 }
 
-function applyPendingSuggestionToDraftFiles(
-  files: TemplateFileWithMeta[],
-  item: PendingTemplateProposalQueueItem
-): void {
-  const proposal = item.proposal;
-  const category = proposal.category;
-  const reportTexts = normalizeProposalReportTexts(proposal.reportTexts);
-
-  if (proposal.operation === "create_template") {
-    const file = findFileByCategory(files, category);
-    const templateId = buildPendingDraftTemplateId(item, category);
-    const existing = file.templates.find((template) => template.id === templateId);
-
-    if (existing) {
-      existing.title = proposal.title || existing.title;
-      existing.description = proposal.description || existing.description;
-      if (reportTexts.length) {
-        existing.reportTexts = reportTexts;
-      }
-      existing.enabled = true;
-      return;
-    }
-
-    file.templates.push({
-      id: templateId,
-      title: proposal.title,
-      description: proposal.description,
-      reportTexts,
-      priority: getNextPriority(file),
-      enabled: true
-    });
-    return;
-  }
-
-  const found = proposal.targetTemplateId ? findTemplateById(files, proposal.targetTemplateId) : null;
-  if (!found) {
-    return;
-  }
-
-  found.title = proposal.title || found.title;
-  found.description = proposal.description || found.description;
-  if (reportTexts.length) {
-    found.reportTexts = reportTexts;
-  }
-  if (proposal.operation === "disable_template") {
-    found.enabled = false;
-  }
-}
-
 function applyPendingSuggestionsToDraftFiles(
   files: TemplateFileWithMeta[],
   pendingSuggestions: PendingTemplateProposalQueueItem[]
 ): TemplateFileWithMeta[] {
   for (const item of pendingSuggestions) {
-    applyPendingSuggestionToDraftFiles(files, item);
+    const proposal = item.proposal;
+    const reportTexts = normalizeProposalReportTexts(proposal.reportTexts);
+    let template: TemplateDefinition | null;
+
+    if (proposal.operation === "create_template") {
+      const file = findFileByCategory(files, proposal.category);
+      const templateId = buildPendingDraftTemplateId(item, proposal.category);
+      template = file.templates.find((candidate) => candidate.id === templateId) || null;
+      if (!template) {
+        file.templates.push({
+          id: templateId,
+          title: proposal.title,
+          description: proposal.description,
+          reportTexts,
+          // New suggestions rank ahead of every existing template in their category.
+          priority: file.templates.length ? Math.min(...file.templates.map((candidate) => candidate.priority)) - 1 : 100,
+          enabled: true
+        });
+        continue;
+      }
+      template.enabled = true;
+    } else {
+      template = proposal.targetTemplateId ? findTemplateById(files, proposal.targetTemplateId) : null;
+      if (!template) {
+        continue;
+      }
+      if (proposal.operation === "disable_template") {
+        template.enabled = false;
+      }
+    }
+
+    template.title = proposal.title || template.title;
+    template.description = proposal.description || template.description;
+    if (reportTexts.length) {
+      template.reportTexts = reportTexts;
+    }
   }
   return files;
 }
@@ -416,9 +332,8 @@ export async function listTemplatesLabData(): Promise<{
   }>;
   pendingSuggestions: Awaited<ReturnType<typeof listPendingTemplateProposals>>;
 }> {
-  const files = normalizeTemplateFiles(cloneTemplateFiles());
   const pendingSuggestions = await listPendingTemplateProposals(config.pendingTemplateProposalPath);
-  const stagedFiles = applyPendingSuggestionsToDraftFiles(files, pendingSuggestions);
+  const stagedFiles = applyPendingSuggestionsToDraftFiles(readTemplateFiles(), pendingSuggestions);
   return {
     ok: true,
     registryVersion: getTemplateRegistry().registryVersion,
@@ -442,10 +357,8 @@ export async function persistApprovedTemplateSuggestion(
   registryVersion: string;
 }> {
   return withWriteLock(async () => {
-    const currentFiles = normalizeTemplateFiles(cloneTemplateFiles());
-    const nextFiles = normalizeTemplateFiles(
-      applyPendingSuggestionsToDraftFiles(cloneTemplateFiles(), [item])
-    );
+    const currentFiles = readTemplateFiles();
+    const nextFiles = normalizeTemplateFiles(applyPendingSuggestionsToDraftFiles(readTemplateFiles(), [item]));
     const touchedCategories = new Set<CategoryName>();
     for (const file of nextFiles) {
       if (comparableContent(file) !== comparableContent(findFileByCategory(currentFiles, file.category))) {
@@ -454,14 +367,11 @@ export async function persistApprovedTemplateSuggestion(
         file.version += 1;
       }
     }
-    const registryVersion = touchedCategories.size
-      ? writeTemplateFiles(nextFiles, touchedCategories)
-      : getTemplateRegistry().registryVersion;
 
     return {
       ok: true,
       touchedCategories: [...touchedCategories],
-      registryVersion
+      registryVersion: writeTemplateFiles(nextFiles, touchedCategories)
     };
   });
 }
@@ -476,43 +386,31 @@ export async function saveTemplatesLabDraft(input: {
   clearedPendingCount: number;
 }> {
   return withWriteLock(async () => {
-    if (!Array.isArray(input.categories)) {
-      throw withStatusCode(new Error("categories must be an array."), 400);
-    }
+    const diskFiles = readTemplateRegistryFiles();
+    const nextFiles: TemplateFileWithMeta[] = [];
+    const touchedCategories = new Set<CategoryName>();
 
-    let submittedCategories: SaveTemplateDraftCategoryInput[];
+    // Every payload problem is a 400; the stale-version conflict keeps its own 409.
     try {
-      submittedCategories = input.categories.map((categoryInput, index) => {
-        if (!categoryInput || typeof categoryInput !== "object" || Array.isArray(categoryInput)) {
+      if (!Array.isArray(input.categories)) {
+        throw new Error("categories must be an array.");
+      }
+      const submittedCategories = input.categories.map((categoryInput, index): SaveTemplateDraftCategoryInput => {
+        if (!isObject(categoryInput)) {
           throw new Error(`categories[${index}] must be an object.`);
         }
-
-        const record = categoryInput as Record<string, unknown>;
-        if (!Array.isArray(record.templates)) {
+        if (!Array.isArray(categoryInput.templates)) {
           throw new Error(`categories[${index}].templates must be an array.`);
         }
-
         return {
-          category: assertNonEmptyString(record.category, `categories[${index}].category`),
-          fileVersion: assertPositiveInteger(
-            record.fileVersion,
-            `categories[${index}].fileVersion`
-          ),
-          defaultText: assertNonEmptyString(
-            record.defaultText,
-            `categories[${index}].defaultText`
-          ),
-          templates: record.templates as TemplateDefinition[]
+          category: assertNonEmptyString(categoryInput.category, `categories[${index}].category`),
+          fileVersion: assertPositiveInteger(categoryInput.fileVersion, `categories[${index}].fileVersion`),
+          defaultText: assertNonEmptyString(categoryInput.defaultText, `categories[${index}].defaultText`),
+          templates: categoryInput.templates as TemplateDefinition[]
         };
       });
-    } catch (error) {
-      throw withStatusCode(error, 400);
-    }
 
-    const diskFiles = cloneTemplateFiles();
-    const submittedByCategory = new Map<CategoryName, SaveTemplateDraftCategoryInput>();
-
-    try {
+      const submittedByCategory = new Map<CategoryName, SaveTemplateDraftCategoryInput>();
       for (const categoryInput of submittedCategories) {
         const category = assertCategory(categoryInput.category);
         if (submittedByCategory.has(category)) {
@@ -520,28 +418,20 @@ export async function saveTemplatesLabDraft(input: {
         }
         submittedByCategory.set(category, categoryInput);
       }
-
       for (const category of CATEGORIES) {
         if (!submittedByCategory.has(category)) {
           throw new Error(`Missing category in save payload: ${category}`);
         }
       }
-    } catch (error) {
-      throw withStatusCode(error, 400);
-    }
 
-    const nextFiles: TemplateFileWithMeta[] = [];
-    const touchedCategories = new Set<CategoryName>();
-
-    try {
       for (const category of CATEGORIES) {
         const currentFile = findFileByCategory(diskFiles, category);
         const submitted = submittedByCategory.get(category)!;
 
         if (submitted.fileVersion !== currentFile.version) {
-          throw withStatusCode(
+          throw Object.assign(
             new Error(`Template file ${category} changed on disk. Refresh Templates Lab before saving.`),
-            409
+            { statusCode: 409 }
           );
         }
 
@@ -567,14 +457,12 @@ export async function saveTemplatesLabDraft(input: {
       // Template ids must also be unique across categories; a clash is a draft error, not a server failure.
       normalizeTemplateFiles(nextFiles);
     } catch (error) {
-      throw withStatusCode(error, 400);
+      throw Object.assign(error as Error, { statusCode: getErrorStatus(error, 400) });
     }
 
     const pendingSuggestions = await listPendingTemplateProposals(config.pendingTemplateProposalPath);
     const clearedPendingQueueIds = findPersistedPendingSuggestionQueueIds(nextFiles, pendingSuggestions);
-    const registryVersion = touchedCategories.size
-      ? writeTemplateFiles(nextFiles, touchedCategories)
-      : getTemplateRegistry().registryVersion;
+    const registryVersion = writeTemplateFiles(nextFiles, touchedCategories);
 
     if (clearedPendingQueueIds.length) {
       await removePendingTemplateProposals(
