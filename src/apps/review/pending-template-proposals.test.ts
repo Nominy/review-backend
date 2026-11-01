@@ -102,19 +102,13 @@ describe("pending template proposal queue", () => {
 
   test("never lists the queue while an append is rewriting it", async () => {
     const queuePath = await createQueuePath();
-    // Large enough that a rewrite spans several writes a concurrent reader could land between.
-    const description = "x".repeat(4 * 1024 * 1024);
-    await appendPendingTemplateProposal(queuePath, buildQueueItem({ queueId: "queue-a", proposal: { description } as PendingTemplateProposalQueueItem["proposal"] }));
-    for (let round = 0; round < 5; round += 1) {
-      let writing = true;
-      const append = appendPendingTemplateProposal(queuePath, buildQueueItem({ queueId: `queue-${round}` })).finally(() => {
-        writing = false;
-      });
-      while (writing) {
-        expect((await listPendingTemplateProposals(queuePath)).length).toBeGreaterThan(0);
-      }
-      await append;
-    }
+    await appendPendingTemplateProposal(queuePath, buildQueueItem({ queueId: "queue-a" }));
+    // Issued while the append holds the file: an unqueued list would race the truncate-and-refill and see
+    // the old or a partial queue. Asserting on the issue order, not on a large file, keeps this load-independent.
+    const append = appendPendingTemplateProposal(queuePath, buildQueueItem({ queueId: "queue-b" }));
+    const listed = listPendingTemplateProposals(queuePath);
+    await append;
+    expect((await listed).map((item) => item.queueId)).toEqual(["queue-b", "queue-a"]);
   });
 });
 

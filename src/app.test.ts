@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createApp, MAX_JSON_REQUEST_BODY_BYTES } from "./app";
 import { clearDraftSessionsForTest } from "./apps/drafting/session-store";
 import { createReviewSession, getReviewSession, updateReviewSession } from "./apps/review/review-sessions";
+import type { ReviewSessionRecord } from "./apps/review/types";
 import { resetBuildInfoCacheForTest } from "./build-info";
 import { getTemplateRegistry, resetTemplateRegistryCache } from "./apps/review/template-registry";
 import { BACKEND_VERSION } from "./version";
@@ -555,20 +556,19 @@ describe("createApp", () => {
   it("never reads a review session file while an update is rewriting it", async () => {
     const directory = mkdtempSync(join(tmpdir(), "review-session-race-"));
     try {
-      // Large enough that a rewrite spans several writes a concurrent reader could land between.
-      const state = { actionId: "a", actionLevel: 1, actionDecision: "", recordings: [], lintErrors: [], capturedAt: "", annotations: [{ id: "a1", content: "x".repeat(4 * 1024 * 1024) }] };
+      const state = { actionId: "a", actionLevel: 1, actionDecision: "", recordings: [], lintErrors: [], capturedAt: "", annotations: [{ id: "a1", content: "x" }] };
       const input = { reviewActionId: "r", original: state, current: state, prepared: {}, changes: [], cards: [], categoryFeedback: [], matchedTemplateIds: [], classifications: [] };
       const created = await createReviewSession(directory, input as unknown as Parameters<typeof createReviewSession>[1]);
-      for (let round = 0; round < 5; round += 1) {
-        let writing = true;
-        const update = updateReviewSession(directory, created.sessionId, (session) => session).finally(() => {
-          writing = false;
-        });
-        while (writing) {
-          expect((await getReviewSession(directory, created.sessionId))?.sessionId).toBe(created.sessionId);
-        }
-        await update;
-      }
+      // Issued while the update holds the file: an unqueued read would race the truncate-and-refill and see
+      // the old or a partial file. Asserting on the issue order, not on a large file, keeps this load-independent.
+      let read: Promise<ReviewSessionRecord | null> | undefined;
+      const updated = await updateReviewSession(directory, created.sessionId, (session) => {
+        read = getReviewSession(directory, created.sessionId);
+        return { ...session, comments: { sessionComment: "rewritten", cardComments: {} } };
+      });
+      const seen = await read;
+      expect(seen?.updatedAt).toBe(updated.updatedAt);
+      expect(seen?.comments.sessionComment).toBe("rewritten");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
