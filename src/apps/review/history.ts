@@ -115,8 +115,11 @@ function parseHistoryId(value: string): number {
   return parsed;
 }
 
+/** pm2's `time: true` (ecosystem.config.cjs) prefixes every stdout line with "YYYY-MM-DDTHH:mm:ss: ". */
+const PM2_TIME_PREFIX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}: /;
+
 function parseHistoryEntry(line: string): RawHistoryEntry | null {
-  const trimmed = String(line || "").trim();
+  const trimmed = String(line || "").trim().replace(PM2_TIME_PREFIX, "");
   if (!trimmed) {
     return null;
   }

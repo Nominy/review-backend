@@ -137,6 +137,18 @@ it('filters the history API by event type, including graded reviews', async () =
   expect(response.status).toBe(200);
   expect((await response.json()).items.map((item: { reviewActionId: string }) => item.reviewActionId)).toEqual(['graded']);
 });
+it('reads history lines that pm2 prefixed with its `time: true` timestamp', async () => {
+  // ecosystem.config.cjs sets `time: true`, so pm2 writes each stdout line as "YYYY-MM-DDTHH:mm:ss: <line>".
+  writeFileSync(config.analyticsLogPath, ['[babel-review-backend] listening', JSON.stringify(entry('first')), JSON.stringify(entry('second', 'review_graded'))]
+    .map(line => `2026-11-01T10:00:00: ${line}`).join('\n'));
+  const headers = { Authorization: `Basic ${btoa('lab:test')}` };
+  const app = createApp();
+  const listed = await (await app.handle(new Request('http://localhost/api/review-history', { headers }))).json();
+  expect(listed.items.map((item: { historyId: string; reviewActionId: string }) => [item.historyId, item.reviewActionId])).toEqual([['3', 'second'], ['2', 'first']]);
+  const detail = await app.handle(new Request('http://localhost/api/review-history/2', { headers }));
+  expect(detail.status).toBe(200);
+  expect((await detail.json()).reviewActionId).toBe('first');
+});
 
 it('exposes the same grading policy and Russian source rules used in both prompts', async () => {
   const response = await createApp().handle(new Request('http://localhost/api/templates-lab/guidelines', { headers: { Authorization: `Basic ${btoa('lab:test')}` } }));
