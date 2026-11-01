@@ -1,6 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { CATEGORIES } from "./rules";
 import {
+  assertCategory,
+  assertString,
   getTemplateRegistry,
   readTemplateRegistryFiles,
   resetTemplateRegistryCache,
@@ -76,24 +78,6 @@ const CYRILLIC_TO_LATIN: Record<string, string> = {
 };
 
 const withWriteLock = createWriteLock();
-
-function assertCategory(value: unknown): CategoryName {
-  if (typeof value !== "string") {
-    throw new Error("category must be a string.");
-  }
-  const trimmed = value.trim();
-  if (!CATEGORIES.includes(trimmed as CategoryName)) {
-    throw new Error(`category must be one of: ${CATEGORIES.join(", ")}`);
-  }
-  return trimmed as CategoryName;
-}
-
-function assertNonEmptyString(value: unknown, field: string): string {
-  if (typeof value !== "string" || !value.trim()) {
-    throw new Error(`${field} must be a non-empty string.`);
-  }
-  return value.trim();
-}
 
 function assertPositiveInteger(value: unknown, field: string): number {
   const parsed = Number(value);
@@ -421,16 +405,16 @@ export async function saveTemplatesLabDraft(input: {
           throw new Error(`categories[${index}].templates must be an array.`);
         }
         return {
-          category: assertNonEmptyString(categoryInput.category, `categories[${index}].category`),
+          category: assertString(categoryInput.category, `categories[${index}].category`),
           fileVersion: assertPositiveInteger(categoryInput.fileVersion, `categories[${index}].fileVersion`),
-          defaultText: assertNonEmptyString(categoryInput.defaultText, `categories[${index}].defaultText`),
+          defaultText: assertString(categoryInput.defaultText, `categories[${index}].defaultText`),
           templates: categoryInput.templates as TemplateDefinition[]
         };
       });
 
       const submittedByCategory = new Map<CategoryName, SaveTemplateDraftCategoryInput>();
       for (const categoryInput of submittedCategories) {
-        const category = assertCategory(categoryInput.category);
+        const category = assertCategory(categoryInput.category, "category");
         if (submittedByCategory.has(category)) {
           throw new Error(`Duplicate category in save payload: ${category}`);
         }

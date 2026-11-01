@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
-import { isObject } from "../../shared/http";
+import { isObject, trimmedStrings } from "../../shared/http";
+import { isTemplateSuggestionOperation } from "./rules";
 import { createWriteLock, readJsonFile, writeJsonFile } from "../../shared/file-store";
 import type {
   CategoryName,
@@ -11,26 +12,12 @@ import type {
 
 const withWriteLock = createWriteLock();
 
-function toStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value
-    .filter((item): item is string => typeof item === "string")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
 function parseDecision(value: unknown): TemplateSuggestionDecision {
   return value === "approved" || value === "rejected" ? value : "pending";
 }
 
 function parseOperation(value: unknown): TemplateSuggestionOperation {
-  if (
-    value === "create_template" ||
-    value === "update_template" ||
-    value === "disable_template"
-  ) {
+  if (isTemplateSuggestionOperation(value)) {
     return value;
   }
   throw new Error(`Unsupported proposal operation: ${String(value)}`);
@@ -51,9 +38,9 @@ function parseProposal(value: unknown): TemplateSuggestionProposal {
       : {}),
     title: String(value.title || "").trim(),
     description: String(value.description || "").trim(),
-    reportTexts: toStringArray(value.reportTexts),
+    reportTexts: trimmedStrings(value.reportTexts),
     reason: String(value.reason || "").trim(),
-    sourceCardIds: toStringArray(value.sourceCardIds),
+    sourceCardIds: trimmedStrings(value.sourceCardIds),
     decision: parseDecision(value.decision),
     ...(typeof value.decidedAt === "string" && value.decidedAt.trim()
       ? { decidedAt: value.decidedAt.trim() }

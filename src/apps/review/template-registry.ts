@@ -33,14 +33,14 @@ const DEFAULT_TEMPLATE_DIR = fileURLToPath(new URL("./default-templates/", impor
 
 let cachedRegistry: LoadedTemplateRegistry | null = null;
 
-function assertCategory(value: unknown, context: string): CategoryName {
+export function assertCategory(value: unknown, context: string): CategoryName {
   if (typeof value !== "string" || !CATEGORIES.includes(value as CategoryName)) {
     throw new Error(`${context} must be one of: ${CATEGORIES.join(", ")}`);
   }
   return value as CategoryName;
 }
 
-function assertString(value: unknown, context: string): string {
+export function assertString(value: unknown, context: string): string {
   if (typeof value !== "string" || !value.trim()) {
     throw new Error(`${context} must be a non-empty string.`);
   }

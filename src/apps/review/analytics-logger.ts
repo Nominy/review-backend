@@ -1,6 +1,6 @@
 import type { AnalyticsEventType, BabelDiffPayload, NormalizedState, PreparedPayload } from "./types";
 import { writeStructuredLog } from "../../shared/structured-logger";
-import { isObject } from "../../shared/http";
+import { isObject, trimmedStrings } from "../../shared/http";
 
 type ReviewAnalyticsLogEntry = {
   logType: "review_analytics";
@@ -44,17 +44,6 @@ export function stateToText(state: NormalizedState): string {
   return ordered.map((annotation) => annotation.content || "").join("\n").trim();
 }
 
-function toStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value
-    .filter((item): item is string => typeof item === "string")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
 function extractTemplateMetadata(aiReview: unknown): {
   templateRegistryVersion: string | null;
   matchedTemplateIds: string[];
@@ -71,7 +60,7 @@ function extractTemplateMetadata(aiReview: unknown): {
       typeof aiReview.templateRegistryVersion === "string"
         ? aiReview.templateRegistryVersion
         : null,
-    matchedTemplateIds: toStringArray(aiReview.matchedTemplateIds)
+    matchedTemplateIds: trimmedStrings(aiReview.matchedTemplateIds)
   };
 }
 

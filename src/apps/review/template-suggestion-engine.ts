@@ -2,14 +2,13 @@ import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, REVIEW_INTERPRETATION } from ".
 import { randomUUID } from "node:crypto";
 import { config } from "../../config";
 import { parseMaybeJson, requestOpenRouterChat } from "../../shared/openrouter-client";
-import { CATEGORIES } from "./rules";
+import { CATEGORIES, isTemplateSuggestionOperation } from "./rules";
 import { getTemplateRegistry } from "./template-registry";
-import { isObject } from "../../shared/http";
+import { isObject, trimmedStrings } from "../../shared/http";
 import type {
   CategoryName,
   ReviewSessionCard,
   ReviewSessionRecord,
-  TemplateSuggestionOperation,
   TemplateSuggestionProposal
 } from "./types";
 
@@ -30,29 +29,8 @@ function parseProposalJson(text: string): unknown {
   throw new Error("Template suggestion response is not valid JSON.");
 }
 
-function toStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value
-    .filter((item): item is string => typeof item === "string")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
 function isCategory(value: string): value is CategoryName {
   return CATEGORIES.includes(value as CategoryName);
-}
-
-function validateOperation(value: unknown): TemplateSuggestionOperation | null {
-  if (
-    value === "create_template" ||
-    value === "update_template" ||
-    value === "disable_template"
-  ) {
-    return value;
-  }
-  return null;
 }
 
 function normalizeProposal(raw: unknown): TemplateSuggestionProposal | null {
@@ -60,16 +38,16 @@ function normalizeProposal(raw: unknown): TemplateSuggestionProposal | null {
     return null;
   }
 
-  const operation = validateOperation(raw.operation);
+  const operation = raw.operation;
   const category = String(raw.category || "").trim();
   const title = String(raw.title || "").trim();
   const description = String(raw.description || "").trim();
   const reason = String(raw.reason || "").trim();
-  const reportTexts = toStringArray(raw.reportTexts);
-  const sourceCardIds = toStringArray(raw.sourceCardIds);
+  const reportTexts = trimmedStrings(raw.reportTexts);
+  const sourceCardIds = trimmedStrings(raw.sourceCardIds);
   const targetTemplateId = String(raw.targetTemplateId || "").trim();
 
-  if (!operation || !isCategory(category) || !title || !description || !reason || !sourceCardIds.length) {
+  if (!isTemplateSuggestionOperation(operation) || !isCategory(category) || !title || !description || !reason || !sourceCardIds.length) {
     return null;
   }
   if (operation !== "disable_template" && !reportTexts.length) {
