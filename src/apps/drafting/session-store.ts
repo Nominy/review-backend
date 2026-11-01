@@ -1,67 +1,50 @@
-import { getErrorMessage } from "../../shared/http";
-import type { DraftingTranscriptRowInput, GenerateDraftRequest, GenerateDraftResponse } from "./types";
-
-type DraftSessionStatus = "running" | "done" | "error";
+import type { GenerateDraftRequest, GenerateDraftResponse } from "./types";
 
 type DraftSession = {
-  id: string;
   fingerprint: string;
   promise: Promise<GenerateDraftResponse>;
-  status: DraftSessionStatus;
-  response?: GenerateDraftResponse;
-  error?: string;
-  createdAt: number;
   updatedAt: number;
 };
 
 const DRAFT_SESSION_TTL_MS = 30 * 60 * 1000;
 const draftSessions = new Map<string, DraftSession>();
 
-function normalizeRowForFingerprint(row: DraftingTranscriptRowInput): DraftingTranscriptRowInput {
-  return {
-    rowId: row.rowId,
-    speakerKey: row.speakerKey,
-    startSeconds: row.startSeconds,
-    endSeconds: row.endSeconds,
-    text: row.text,
-    index: row.index
-  };
-}
-
+/** Identifies the draft request by its known fields only, so extra client row fields don't split a session. */
 function getDraftSessionFingerprint(request: GenerateDraftRequest): string {
   return JSON.stringify({
     projectPreset: request.projectPreset,
     jobId: request.jobId,
-    model: typeof request.model === "string" ? request.model.trim() : "",
-    serviceTier: typeof request.serviceTier === "string" ? request.serviceTier.trim() : "",
-    reasoningEffort: typeof request.reasoningEffort === "string" ? request.reasoningEffort.trim() : "",
-    rows: request.rows.map(normalizeRowForFingerprint)
+    model: request.model?.trim() ?? "",
+    serviceTier: request.serviceTier ?? "",
+    reasoningEffort: request.reasoningEffort ?? "",
+    rows: request.rows.map(({ rowId, speakerKey, startSeconds, endSeconds, text, index }) => ({
+      rowId,
+      speakerKey,
+      startSeconds,
+      endSeconds,
+      text,
+      index
+    }))
   });
-}
-
-function getDraftSessionId(request: GenerateDraftRequest): string {
-  return typeof request.draftSessionId === "string" ? request.draftSessionId.trim() : "";
-}
-
-function pruneExpiredDraftSessions(now = Date.now()): void {
-  for (const [sessionId, session] of draftSessions.entries()) {
-    if (now - session.updatedAt > DRAFT_SESSION_TTL_MS) {
-      draftSessions.delete(sessionId);
-    }
-  }
 }
 
 export function clearDraftSessionsForTest(): void {
   draftSessions.clear();
 }
 
+/** Joins an in-flight or recently finished session with the same draftSessionId instead of drafting twice. */
 export function getOrStartDraftSession(
   request: GenerateDraftRequest,
   start: () => Promise<GenerateDraftResponse>
 ): Promise<GenerateDraftResponse> {
-  pruneExpiredDraftSessions();
+  const now = Date.now();
+  for (const [sessionId, session] of draftSessions) {
+    if (now - session.updatedAt > DRAFT_SESSION_TTL_MS) {
+      draftSessions.delete(sessionId);
+    }
+  }
 
-  const sessionId = getDraftSessionId(request);
+  const sessionId = request.draftSessionId?.trim();
   if (!sessionId) {
     return start();
   }
@@ -76,33 +59,13 @@ export function getOrStartDraftSession(
     return existing.promise;
   }
 
-  const now = Date.now();
-  const session: DraftSession = {
-    id: sessionId,
-    fingerprint,
-    promise: Promise.resolve({} as GenerateDraftResponse),
-    status: "running",
-    createdAt: now,
-    updatedAt: now
-  };
-
-  session.promise = Promise.resolve()
+  // `start` runs on a later microtask, after `session` exists; refreshing updatedAt on settle keeps the TTL from completion.
+  const promise = Promise.resolve()
     .then(start)
-    .then(
-      (response) => {
-        session.status = "done";
-        session.response = response;
-        session.updatedAt = Date.now();
-        return response;
-      },
-      (error) => {
-        session.status = "error";
-        session.error = getErrorMessage(error);
-        session.updatedAt = Date.now();
-        throw error;
-      }
-    );
-
+    .finally(() => {
+      session.updatedAt = Date.now();
+    });
+  const session: DraftSession = { fingerprint, promise, updatedAt: now };
   draftSessions.set(sessionId, session);
-  return session.promise;
+  return promise;
 }
