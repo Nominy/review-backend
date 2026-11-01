@@ -39,11 +39,11 @@ npm --prefix ../../shared/babel-extension-platform run e2e:install:browser
 bun run test:lab:browser
 ```
 
-The browser check also needs Review Helper's dependencies installed. It runs against an isolated backend with synthetic tasks and stubbed model responses.
+The browser check also loads Review Helper's dev build from `../review-interceptor-extension/build/dev`; run `npm run build:dev` there first. It runs against an isolated backend with synthetic tasks and stubbed model responses.
 
 ## Deploy
 
-Build Lab assets before starting `bun run start`. Configure the reverse proxy with `deploy/Caddyfile` or `deploy/nginx.reviewgen.ovh.conf`; keep the backend on `127.0.0.1:3001` and allow `https://dashboard.babel.audio` in CORS.
+Build Lab assets before starting `bun run start`. On the server, start `.env.runtime` from `.env.production.example`. Configure the reverse proxy with `deploy/Caddyfile` or `deploy/nginx.reviewgen.ovh.conf`; keep the backend on `127.0.0.1:3001` and allow `https://dashboard.babel.audio` in CORS.
 
 For `.github/workflows/deploy.yml`, set repository variable `BABEL_EXTENSION_PLATFORM_REF` to the published shared-platform commit SHA containing the required package exports. The workflow requires this pin rather than a floating branch. Set `BABEL_EXTENSION_PLATFORM_SSH_KEY` to a read-only deploy key for the private shared-platform repository.
 
@@ -59,7 +59,7 @@ pm2 set pm2-logrotate:compress true
 bun run pm2:restart
 ```
 
-PM2 captures stdout at `logs/pm2/review-backend.out.log` and stderr at `logs/pm2/review-backend.error.log`. `ANALYTICS_LOG_PATH` must point to the stdout file for history browsing. Keep optional analytics and raw-text retention disabled unless explicitly approved; protect admin/history credentials.
+PM2 captures stdout at `logs/pm2/review-backend.out.log` and stderr at `logs/pm2/review-backend.error.log`. `ANALYTICS_LOG_PATH` must point to the stdout file for history browsing. Review analytics, including original and reviewed transcript text, are always written to stdout; there is no toggle, so restrict access to the PM2 logs and protect admin/history credentials.
 
 Preserve ignored `templates/` and `data/` across deployments. Missing template directories are seeded from bundled defaults; existing production edits remain local. Preserve `docs/prompts/` and `docs/reference/`, including runtime CSV reference data.
 
