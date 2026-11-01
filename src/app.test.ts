@@ -7,7 +7,7 @@ import { resetBuildInfoCacheForTest } from "./build-info";
 import { getTemplateRegistry, resetTemplateRegistryCache } from "./apps/review/template-registry";
 import { BACKEND_VERSION } from "./version";
 import { config } from "./config";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -770,6 +770,66 @@ describe("createApp", () => {
       }
       expect(readFileSync(file, "utf8")).toBe(before);
       expect(getTemplateRegistry().registryVersion).toBe(templatesBefore);
+    } finally {
+      logged.mockRestore();
+      config.reviewSessionsDir = previous.sessionsDir;
+      config.pendingTemplateProposalPath = previous.pending;
+      config.openRouterTestMode = previous.testMode;
+      if (previous.templates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
+      else process.env.TEMPLATE_REGISTRY_DIR = previous.templates;
+      resetTemplateRegistryCache();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects approving a suggestion that targets a template or cites cards outside the session", async () => {
+    const logged = spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(join(tmpdir(), "review-session-foreign-target-"));
+    const previous = { sessionsDir: config.reviewSessionsDir, pending: config.pendingTemplateProposalPath, testMode: config.openRouterTestMode, templates: process.env.TEMPLATE_REGISTRY_DIR };
+    config.reviewSessionsDir = join(directory, "sessions");
+    config.pendingTemplateProposalPath = join(directory, "pending.json");
+    config.openRouterTestMode = true;
+    process.env.TEMPLATE_REGISTRY_DIR = join(directory, "templates");
+    resetTemplateRegistryCache();
+    const state = (actionId: string, actionLevel: number) => ({
+      actionId, actionLevel, actionDecision: "", annotations: [], recordings: [], lintErrors: [], capturedAt: ""
+    });
+    try {
+      const app = createApp();
+      const post = (path: string, body: unknown) => app.handle(new Request(`http://localhost/api/review/sessions${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-OpenRouter-Key": "sk-or-unit" },
+        body: JSON.stringify(body)
+      }));
+      const created = await (await post("", { reviewActionId: "action-2", original: state("action-1", 1), current: state("action-2", 2) })).json();
+      const file = join(config.reviewSessionsDir, `${created.sessionId}.json`);
+      // A real template that exists on disk but that no card of this session matched.
+      const [unrelated] = getTemplateRegistry().templatesById.keys();
+      const templatesDir = process.env.TEMPLATE_REGISTRY_DIR!;
+      const snapshotTemplates = () => readdirSync(templatesDir).sort().map((name) => readFileSync(join(templatesDir, name), "utf8"));
+      const proposal = (proposalId: string, operation: string, targetTemplateId: string | undefined, sourceCardIds: string[]) => ({
+        proposalId, operation, category: "Word Accuracy", ...(targetTemplateId ? { targetTemplateId } : {}), title: "T", description: "D",
+        reportTexts: [], reason: "why", sourceCardIds, decision: "pending"
+      });
+      const before = JSON.stringify({
+        ...JSON.parse(readFileSync(file, "utf8")),
+        updatedAt: "2000-01-01T00:00:00.000Z",
+        proposals: [
+          proposal("disable-1", "disable_template", unrelated, ["session"]),
+          proposal("update-1", "update_template", unrelated, ["session"]),
+          proposal("create-1", "create_template", undefined, ["other-session-card"])
+        ]
+      });
+      writeFileSync(file, before);
+      const templatesBefore = snapshotTemplates();
+
+      for (const proposalId of ["disable-1", "update-1", "create-1"]) {
+        const response = await post(`/${created.sessionId}/template-suggestions/${proposalId}/decision`, { decision: "approved" });
+        expect({ proposalId, status: response.status }).toEqual({ proposalId, status: 400 });
+      }
+      expect(readFileSync(file, "utf8")).toBe(before);
+      expect(snapshotTemplates()).toEqual(templatesBefore);
+      expect(existsSync(config.pendingTemplateProposalPath)).toBe(false);
     } finally {
       logged.mockRestore();
       config.reviewSessionsDir = previous.sessionsDir;
