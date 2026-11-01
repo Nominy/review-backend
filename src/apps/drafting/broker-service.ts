@@ -1,17 +1,14 @@
-import { config } from "../../config";
-import {
-  buildCachedOpenRouterTextContent,
-  requestOpenRouterChat,
-  shouldUseGeminiPromptCaching,
-  type OpenRouterContentPart,
-  type OpenRouterReasoningEffort
-} from "../../shared/openrouter-client";
+import { getErrorMessage, isObject } from "../../shared/http";
+import { requestOpenRouterChat } from "../../shared/openrouter-client";
 import { selectAudioTracksForRow, sliceAudioTrackForRow, type SliceAudioArgs } from "./audio-cues";
-import { resolveServiceTier } from "./request-parsing";
+import { buildAudioAttachments, buildSystemContent, stripCodeFences } from "./openrouter";
+import { resolveModel, resolveReasoningEffort, resolveServiceTier } from "./request-parsing";
 import type {
   AudioCueAudioTrackInput,
+  AudioCueClipInput,
   BrokerRedistributeTextRequest,
   BrokerRedistributeTextResponse,
+  BrokerRedistributeTextResult,
   BrokerRedistributionGroup,
   BrokerRedistributionReview,
   BrokerTranscribeSegmentRequest,
@@ -21,26 +18,33 @@ import type {
 
 type BrokerTranscribeDeps = {
   audioTracks: AudioCueAudioTrackInput[];
-  sliceAudio?: (args: SliceAudioArgs) => Promise<{ trackId: string; speakerKey?: string; trackLabel?: string; format: string; base64: string }>;
+  sliceAudio?: (args: SliceAudioArgs) => Promise<AudioCueClipInput>;
 };
 
-type BrokerRedistributeTextGroupRequest = Omit<BrokerRedistributeTextRequest, "groups"> & {
-  group: BrokerRedistributionGroup;
-};
+const BROKER_TITLE = "Babel Helper AI Broker";
 
-function normalizeReasoningEffort(value: BrokerTranscribeSegmentRequest["reasoningEffort"]): OpenRouterReasoningEffort | undefined {
-  return value && value !== "default" ? value : undefined;
-}
+const TRANSCRIPTION_SYSTEM_PROMPT = [
+  "You transcribe one short Russian speech segment from audio.",
+  "Return JSON only with this shape: {\"text\":\"...\"}.",
+  "Return only the words that are actually spoken.",
+  "Do not translate, explain, add punctuation you are unsure about, or add speaker labels."
+].join("\n");
 
-function resolveModel(model: string | undefined): string {
-  return typeof model === "string" && model.trim() ? model.trim() : config.openRouterModel;
-}
+const REDISTRIBUTION_SYSTEM_PROMPT = [
+  "You review a deterministic Russian transcript text redistribution draft.",
+  "The fullText is the exact text that must remain preserved.",
+  "The draftAllocations assign that text to adjacent time segments.",
+  "Either accept the draft or return minimal adjacent whole-sentence moves.",
+  "Return JSON only with this shape: {\"acceptDraft\":true,\"moves\":[],\"notes\":\"...\"}.",
+  "Each move must be {\"fromIndex\":1,\"toIndex\":2,\"sentenceCount\":1}.",
+  "Indexes are one-based row indexes in the segment list, and fromIndex/toIndex must be adjacent.",
+  "Do not rewrite, correct, translate, deduplicate, invent, or remove words."
+].join("\n");
 
 function parseJsonObject(content: string): Record<string, unknown> | null {
-  const trimmed = content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1").trim();
   try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+    const parsed: unknown = JSON.parse(stripCodeFences(content));
+    return isObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -58,7 +62,6 @@ function parseRedistributionReview(content: string): BrokerRedistributionReview 
     throw new Error("Broker redistribution response is not valid JSON.");
   }
 
-  const acceptDraft = parsed.acceptDraft === true;
   const rawMoves = Array.isArray(parsed.moves) ? parsed.moves : [];
   const moves = rawMoves.map((move) => {
     if (!move || typeof move !== "object") {
@@ -77,96 +80,30 @@ function parseRedistributionReview(content: string): BrokerRedistributionReview 
     ) {
       throw new Error("Broker redistribution move is missing adjacent fromIndex, toIndex, or sentenceCount.");
     }
-    return {
-      fromIndex,
-      toIndex,
-      sentenceCount
-    };
+    return { fromIndex, toIndex, sentenceCount };
   });
 
   return {
-    acceptDraft,
+    acceptDraft: parsed.acceptDraft === true,
     moves,
     ...(typeof parsed.notes === "string" ? { notes: parsed.notes } : {})
   };
 }
 
-function toTranscriptRow(request: BrokerTranscribeSegmentRequest): DraftingTranscriptRowInput {
-  return {
-    rowId: request.segment.rowId,
-    speakerKey: request.segment.speakerKey,
-    startSeconds: request.segment.startSeconds,
-    endSeconds: request.segment.endSeconds,
-    text: "",
-    index: 0
-  };
-}
-
-function buildTranscriptionSystemPrompt(): string {
+function buildRedistributionUserPrompt(group: BrokerRedistributionGroup): string {
   return [
-    "You transcribe one short Russian speech segment from audio.",
-    "Return JSON only with this shape: {\"text\":\"...\"}.",
-    "Return only the words that are actually spoken.",
-    "Do not translate, explain, add punctuation you are unsure about, or add speaker labels."
-  ].join("\n");
-}
-
-function buildTranscriptionContent(
-  row: DraftingTranscriptRowInput,
-  clips: Array<{ trackId: string; speakerKey?: string; trackLabel?: string; format: string; base64: string }>
-): OpenRouterContentPart[] {
-  return [
-    {
-      type: "text",
-      text: [
-        `Speaker key: ${row.speakerKey}`,
-        `Time range: ${row.startSeconds}-${row.endSeconds}s`,
-        `Audio clips: ${clips.map((clip) => clip.trackId).join(", ")}`
-      ].join("\n")
-    },
-    ...clips.flatMap((clip, index) => [
-      {
-        type: "text" as const,
-        text: `Audio clip ${index + 1}: trackId=${clip.trackId}${clip.speakerKey ? `, speakerKey=${clip.speakerKey}` : ""}${clip.trackLabel ? `, trackLabel=${clip.trackLabel}` : ""}.`
-      },
-      {
-        type: "input_audio" as const,
-        input_audio: {
-          data: clip.base64,
-          format: clip.format
-        }
-      }
-    ])
-  ];
-}
-
-function buildRedistributionSystemPrompt(): string {
-  return [
-    "You review a deterministic Russian transcript text redistribution draft.",
-    "The fullText is the exact text that must remain preserved.",
-    "The draftAllocations assign that text to adjacent time segments.",
-    "Either accept the draft or return minimal adjacent whole-sentence moves.",
-    "Return JSON only with this shape: {\"acceptDraft\":true,\"moves\":[],\"notes\":\"...\"}.",
-    "Each move must be {\"fromIndex\":1,\"toIndex\":2,\"sentenceCount\":1}.",
-    "Indexes are one-based row indexes in the segment list, and fromIndex/toIndex must be adjacent.",
-    "Do not rewrite, correct, translate, deduplicate, invent, or remove words."
-  ].join("\n");
-}
-
-function buildRedistributionUserPrompt(request: BrokerRedistributeTextGroupRequest): string {
-  return [
-    `Group id: ${request.group.groupId}`,
-    `Speaker key: ${request.group.speakerKey}`,
-    `Full text: ${request.group.fullText}`,
+    `Group id: ${group.groupId}`,
+    `Speaker key: ${group.speakerKey}`,
+    `Full text: ${group.fullText}`,
     "",
     "Segments:",
-    ...request.group.segments.map(
+    ...group.segments.map(
       (segment) =>
         `- ${segment.id}: index=${segment.index}, time=${segment.startSeconds ?? "unknown"}-${segment.endSeconds ?? "unknown"}s, current=${JSON.stringify(segment.text)}`
     ),
     "",
     "Draft allocations:",
-    ...request.group.draftAllocations.map((allocation) => `- ${allocation.segmentId}: ${JSON.stringify(allocation.text)}`)
+    ...group.draftAllocations.map((allocation) => `- ${allocation.segmentId}: ${JSON.stringify(allocation.text)}`)
   ].join("\n");
 }
 
@@ -174,13 +111,8 @@ export async function transcribeSegmentWithModel(
   request: BrokerTranscribeSegmentRequest,
   deps: BrokerTranscribeDeps
 ): Promise<BrokerTranscribeSegmentResponse> {
-  const apiKey = request.openRouterApiKey.trim();
-  if (!apiKey) {
-    throw new Error("openRouterApiKey is required.");
-  }
   const model = resolveModel(request.model);
-
-  const row = toTranscriptRow(request);
+  const row: DraftingTranscriptRowInput = { ...request.segment, text: "", index: 0 };
   const selectedTracks = selectAudioTracksForRow(deps.audioTracks, row);
   if (!selectedTracks.length) {
     throw new Error(`missing_speaker_audio:${row.speakerKey}`);
@@ -188,24 +120,30 @@ export async function transcribeSegmentWithModel(
 
   const sliceAudio = deps.sliceAudio ?? sliceAudioTrackForRow;
   const clips = await Promise.all(selectedTracks.map((track) => sliceAudio({ track, row })));
-  const systemPrompt = buildTranscriptionSystemPrompt();
-  const useGeminiPromptCaching = shouldUseGeminiPromptCaching(model);
-  const content = buildTranscriptionContent(row, clips);
   const response = await requestOpenRouterChat({
-    apiKey,
+    apiKey: request.openRouterApiKey.trim(),
     model,
     messages: [
+      { role: "system", content: buildSystemContent(TRANSCRIPTION_SYSTEM_PROMPT, model) },
       {
-        role: "system",
-        content: useGeminiPromptCaching ? [buildCachedOpenRouterTextContent(systemPrompt)] : systemPrompt
-      },
-      { role: "user", content }
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: [
+              `Speaker key: ${row.speakerKey}`,
+              `Time range: ${row.startSeconds}-${row.endSeconds}s`,
+              `Audio clips: ${clips.map((clip) => clip.trackId).join(", ")}`
+            ].join("\n")
+          },
+          ...buildAudioAttachments(clips)
+        ]
+      }
     ],
-    providerSort: "latency",
-    reasoningEffort: normalizeReasoningEffort(request.reasoningEffort),
+    reasoningEffort: resolveReasoningEffort(request.reasoningEffort),
     serviceTier: resolveServiceTier(request.serviceTier),
     temperature: 0.05,
-    title: "Babel Helper AI Broker"
+    title: BROKER_TITLE
   });
 
   const text = parseTranscriptionText(response);
@@ -216,74 +154,36 @@ export async function transcribeSegmentWithModel(
   return { text, model };
 }
 
-async function reviewRedistributionGroupWithModel(
-  request: BrokerRedistributeTextGroupRequest
-): Promise<{ review: BrokerRedistributionReview; model: string }> {
-  const apiKey = request.openRouterApiKey.trim();
-  if (!apiKey) {
-    throw new Error("openRouterApiKey is required.");
-  }
-  const model = resolveModel(request.model);
-
-  const response = await requestOpenRouterChat({
-    apiKey,
-    model,
-    messages: [
-      { role: "system", content: buildRedistributionSystemPrompt() },
-      { role: "user", content: buildRedistributionUserPrompt(request) }
-    ],
-    providerSort: "latency",
-    reasoningEffort: normalizeReasoningEffort(request.reasoningEffort),
-    serviceTier: resolveServiceTier(request.serviceTier),
-    temperature: 0.1,
-    title: "Babel Helper AI Broker"
-  });
-
-  return {
-    review: parseRedistributionReview(response),
-    model
-  };
-}
-
+/** Reviews every group in parallel; a failing group becomes an `ok: false` result instead of failing the request. */
 export async function reviewRedistributionsWithModel(
   request: BrokerRedistributeTextRequest
 ): Promise<BrokerRedistributeTextResponse> {
-  const apiKey = request.openRouterApiKey.trim();
-  if (!apiKey) {
-    throw new Error("openRouterApiKey is required.");
-  }
   const model = resolveModel(request.model);
+  const chatOptions = {
+    apiKey: request.openRouterApiKey.trim(),
+    model,
+    reasoningEffort: resolveReasoningEffort(request.reasoningEffort),
+    serviceTier: resolveServiceTier(request.serviceTier),
+    temperature: 0.1,
+    title: BROKER_TITLE
+  };
 
   const results = await Promise.all(
-    request.groups.map(async (group) => {
+    request.groups.map(async (group): Promise<BrokerRedistributeTextResult> => {
       try {
-        const response = await reviewRedistributionGroupWithModel(
-          {
-            openRouterApiKey: request.openRouterApiKey,
-            model,
-            serviceTier: request.serviceTier,
-            reasoningEffort: request.reasoningEffort,
-            group
-          }
-        );
-        return {
-          groupId: group.groupId,
-          ok: true as const,
-          review: response.review,
-          model: response.model
-        };
+        const response = await requestOpenRouterChat({
+          ...chatOptions,
+          messages: [
+            { role: "system", content: REDISTRIBUTION_SYSTEM_PROMPT },
+            { role: "user", content: buildRedistributionUserPrompt(group) }
+          ]
+        });
+        return { groupId: group.groupId, ok: true, review: parseRedistributionReview(response), model };
       } catch (error) {
-        return {
-          groupId: group.groupId,
-          ok: false as const,
-          error: error instanceof Error ? error.message : String(error)
-        };
+        return { groupId: group.groupId, ok: false, error: getErrorMessage(error) };
       }
     })
   );
 
-  return {
-    model,
-    results
-  };
+  return { model, results };
 }
