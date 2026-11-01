@@ -1,37 +1,18 @@
 import type { Elysia } from "elysia";
-import { isObject } from "../../shared/http";
+import { getErrorMessage, isObject } from "../../shared/http";
 import { positiveIntegerEnv } from "../../shared/env";
 import { getOrStartDraftSession } from "./session-store";
 import { generateDraft } from "./service";
-import { assertModelOptions, parseRequestWithAudioTracks } from "./request-parsing";
+import { assertModelOptions, isProvided, parseRequestWithAudioTracks, respond } from "./request-parsing";
 import type { AudioCueAudioTrackInput, DraftingTranscriptRowInput, GenerateDraftRequest } from "./types";
 
 type AnyElysia = Elysia<any, any, any, any, any, any, any>;
 const encoder = new TextEncoder();
 const DEFAULT_DRAFT_STREAM_KEEPALIVE_MS = 15_000;
 
-function toSseChunk(event: string, data: unknown): Uint8Array {
-  return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function toSseCommentChunk(comment: string): Uint8Array {
-  return encoder.encode(`: ${comment}\n\n`);
-}
-
-function safeEnqueue(controller: ReadableStreamDefaultController<Uint8Array>, chunk: Uint8Array): boolean {
-  try {
-    controller.enqueue(chunk);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function safeClose(controller: ReadableStreamDefaultController<Uint8Array>): void {
-  try {
-    controller.close();
-  } catch {
-    // The client may have already cancelled the stream; the draft session should still finish.
+function debugLog(label: string, data?: unknown): void {
+  if (process.env.DEBUG_AUDIO_CUES === "1") {
+    console.log(`[draft] ${label}`, ...(data === undefined ? [] : [JSON.stringify(data)]));
   }
 }
 
@@ -64,168 +45,112 @@ function assertGenerateDraftBody(body: unknown): asserts body is GenerateDraftRe
 
   assertModelOptions(body);
 
-  if (
-    "draftSessionId" in body &&
-    body.draftSessionId !== undefined &&
-    body.draftSessionId !== null &&
-    typeof body.draftSessionId !== "string"
-  ) {
+  if (isProvided(body.draftSessionId) && typeof body.draftSessionId !== "string") {
     throw new Error("draftSessionId must be a string when provided.");
   }
 }
 
-async function bodyToGenerateDraftRequest(body: unknown) {
-  const { request: payload, audioTracks } = await parseRequestWithAudioTracks(body, assertGenerateDraftBody);
-  if (process.env.DEBUG_AUDIO_CUES === "1") {
-    console.log(
-      "[draft] parsed request",
-      JSON.stringify({
-        jobId: payload.jobId,
-        model: payload.model || "(default)",
-        rows: payload.rows.length,
-        audioTracks: audioTracks.map((track) => ({
-          trackId: track.trackId,
-          speakerKey: track.speakerKey,
-          trackLabel: track.trackLabel,
-          fileName: track.fileName,
-          mimeType: track.mimeType,
-          bytes: track.bytes.byteLength
-        }))
-      })
-    );
-  }
-
-  return { request: payload, audioTracks };
-}
-
-function getErrorStatus(message: string): number {
-  return message.includes("required") || message.includes("must") || message.includes("Body") ? 400 : 500;
-}
-
-export function registerDraftingRoutes(app: AnyElysia): AnyElysia {
-  app.post("/api/draft/generate", async ({ body, set }) => {
-    if (process.env.DEBUG_AUDIO_CUES === "1") {
-      console.log("[draft] generate request");
-    }
-    try {
-      const { request, audioTracks } = await bodyToGenerateDraftRequest(body);
-      return await getOrStartDraftSession(request, () =>
-        generateDraft(request, {
-          audioTracks
-        })
-      );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      set.status = getErrorStatus(message);
-      return { error: message };
-    }
+async function parseGenerateDraftBody(body: unknown) {
+  const parsed = await parseRequestWithAudioTracks(body, assertGenerateDraftBody);
+  debugLog("parsed request", {
+    jobId: parsed.request.jobId,
+    model: parsed.request.model || "(default)",
+    rows: parsed.request.rows.length,
+    audioTracks: parsed.audioTracks.map((track) => ({
+      trackId: track.trackId,
+      speakerKey: track.speakerKey,
+      trackLabel: track.trackLabel,
+      fileName: track.fileName,
+      mimeType: track.mimeType,
+      bytes: track.bytes.byteLength
+    }))
   });
+  return parsed;
+}
 
-  app.post("/api/draft/generate/stream", async ({ body, set }) => {
-    if (process.env.DEBUG_AUDIO_CUES === "1") {
-      console.log("[draft] generate/stream request");
-    }
-    let request: GenerateDraftRequest;
-    let audioTracks: AudioCueAudioTrackInput[];
-    try {
-      const parsed = await bodyToGenerateDraftRequest(body);
-      request = parsed.request;
-      audioTracks = parsed.audioTracks;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      set.status = getErrorStatus(message);
-      return { error: message };
-    }
-
-    let streamOpen = true;
-    let keepalive: ReturnType<typeof setInterval> | undefined;
-    const stopKeepalive = (): void => {
-      if (keepalive) {
-        clearInterval(keepalive);
-        keepalive = undefined;
-      }
-    };
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const send = (event: string, data: unknown): void => {
-          if (!streamOpen) {
-            return;
-          }
-          streamOpen = safeEnqueue(controller, toSseChunk(event, data));
-        };
-
-        send("started", {
-          jobId: request.jobId,
-          totalRows: request.rows.length
-        });
-
-        keepalive = setInterval(() => {
-          if (!streamOpen) {
-            stopKeepalive();
-            return;
-          }
-          streamOpen = safeEnqueue(controller, toSseCommentChunk("keepalive"));
-        }, positiveIntegerEnv("DRAFT_STREAM_KEEPALIVE_MS", DEFAULT_DRAFT_STREAM_KEEPALIVE_MS));
-
-        try {
-          const response = await getOrStartDraftSession(request, () =>
-            generateDraft(request, {
-              audioTracks,
-              onRowComplete: async ({ row, completedRows, totalRows, summary }) => {
-                send("row", {
-                  row,
-                  completedRows,
-                  totalRows,
-                  summary
-                });
-              }
-            })
-          );
-
-          send("done", response);
-          if (process.env.DEBUG_AUDIO_CUES === "1") {
-            console.log(
-              "[draft] done",
-              JSON.stringify({
-                totalRows: response.summary.totalRows,
-                rewrittenRows: response.summary.rewrittenRows,
-                unchangedRows: response.summary.unchangedRows,
-                failedRows: response.summary.failedRows
-              })
-            );
-          }
-        } catch (error) {
-          if (process.env.DEBUG_AUDIO_CUES === "1") {
-            console.log(
-              "[draft] error",
-              JSON.stringify({
-                error: error instanceof Error ? error.message : String(error)
-              })
-            );
-          }
-          send("error", {
-            error: error instanceof Error ? error.message : String(error)
-          });
-        } finally {
-          stopKeepalive();
-          streamOpen = false;
-          safeClose(controller);
+/** Streams `started`, one `row` per completed row, then `done` or `error`, with SSE keepalive comments between. */
+function streamDraft(request: GenerateDraftRequest, audioTracks: AudioCueAudioTrackInput[]): Response {
+  let streamOpen = true;
+  let keepalive: ReturnType<typeof setInterval> | undefined;
+  const closeStream = (): void => {
+    clearInterval(keepalive);
+    streamOpen = false;
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const enqueue = (chunk: string): void => {
+        if (!streamOpen) {
+          return;
         }
-      },
-      cancel() {
-        stopKeepalive();
-        streamOpen = false;
-      }
-    });
+        try {
+          controller.enqueue(encoder.encode(chunk));
+        } catch {
+          closeStream();
+        }
+      };
+      const send = (event: string, data: unknown): void => enqueue(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
-    return new Response(stream, {
-      headers: {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive"
+      send("started", {
+        jobId: request.jobId,
+        totalRows: request.rows.length
+      });
+
+      keepalive = setInterval(
+        () => enqueue(": keepalive\n\n"),
+        positiveIntegerEnv("DRAFT_STREAM_KEEPALIVE_MS", DEFAULT_DRAFT_STREAM_KEEPALIVE_MS)
+      );
+
+      try {
+        const response = await getOrStartDraftSession(request, () =>
+          generateDraft(request, {
+            audioTracks,
+            onRowComplete: ({ row, completedRows, totalRows, summary }) => {
+              send("row", { row, completedRows, totalRows, summary });
+            }
+          })
+        );
+
+        send("done", response);
+        const { totalRows, rewrittenRows, unchangedRows, failedRows } = response.summary;
+        debugLog("done", { totalRows, rewrittenRows, unchangedRows, failedRows });
+      } catch (error) {
+        debugLog("error", { error: getErrorMessage(error) });
+        send("error", { error: getErrorMessage(error) });
+      } finally {
+        closeStream();
+        try {
+          controller.close();
+        } catch {
+          // The client may have already cancelled the stream; the draft session should still finish.
+        }
       }
+    },
+    cancel: closeStream
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive"
+    }
+  });
+}
+
+export function registerDraftingRoutes(app: AnyElysia): void {
+  app.post("/api/draft/generate", ({ body, set }) => {
+    debugLog("generate request");
+    return respond(set, async () => {
+      const { request, audioTracks } = await parseGenerateDraftBody(body);
+      return getOrStartDraftSession(request, () => generateDraft(request, { audioTracks }));
     });
   });
 
-  return app;
+  app.post("/api/draft/generate/stream", ({ body, set }) => {
+    debugLog("generate/stream request");
+    return respond(set, async () => {
+      const { request, audioTracks } = await parseGenerateDraftBody(body);
+      return streamDraft(request, audioTracks);
+    });
+  });
 }

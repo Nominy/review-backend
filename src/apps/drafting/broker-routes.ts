@@ -1,20 +1,10 @@
 import type { Elysia } from "elysia";
 import { isObject } from "../../shared/http";
 import { reviewRedistributionsWithModel, transcribeSegmentWithModel } from "./broker-service";
-import { assertModelOptions, parseRequestWithAudioTracks } from "./request-parsing";
+import { assertModelOptions, parseRequestWithAudioTracks, respond } from "./request-parsing";
 import type { BrokerRedistributeTextRequest, BrokerTranscribeSegmentRequest } from "./types";
 
 type AnyElysia = Elysia<any, any, any, any, any, any, any>;
-
-function getErrorStatus(message: string): number {
-  return message.includes("required") ||
-    message.includes("must") ||
-    message.includes("missing_speaker_audio") ||
-    message.includes("does not exist") ||
-    message.includes("does not support audio input")
-    ? 400
-    : 500;
-}
 
 function assertTranscribeSegmentBody(body: unknown): asserts body is BrokerTranscribeSegmentRequest {
   if (!isObject(body)) {
@@ -83,25 +73,17 @@ function assertRedistributeTextBody(body: unknown): asserts body is BrokerRedist
 }
 
 export function registerBrokerRoutes(app: AnyElysia): void {
-  app.post("/api/broker/transcribe-segment", async ({ body, set }) => {
-    try {
+  app.post("/api/broker/transcribe-segment", ({ body, set }) =>
+    respond(set, async () => {
       const { request, audioTracks } = await parseRequestWithAudioTracks(body, assertTranscribeSegmentBody);
-      return await transcribeSegmentWithModel(request, { audioTracks });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      set.status = getErrorStatus(message);
-      return { error: message };
-    }
-  });
+      return transcribeSegmentWithModel(request, { audioTracks });
+    })
+  );
 
-  app.post("/api/broker/redistribute-text", async ({ body, set }) => {
-    try {
+  app.post("/api/broker/redistribute-text", ({ body, set }) =>
+    respond(set, async () => {
       const { request } = await parseRequestWithAudioTracks(body, assertRedistributeTextBody);
-      return await reviewRedistributionsWithModel(request);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      set.status = getErrorStatus(message);
-      return { error: message };
-    }
-  });
+      return reviewRedistributionsWithModel(request);
+    })
+  );
 }

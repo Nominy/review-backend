@@ -1,11 +1,45 @@
-import { isObject } from "../../shared/http";
-import type { AudioCueAudioTrackInput, OpenRouterServiceTier } from "./types";
+import { config } from "../../config";
+import { getErrorMessage, isObject, type RouteSet } from "../../shared/http";
+import type { AudioCueAudioTrackInput, DraftReasoningEffort, OpenRouterReasoningEffort, OpenRouterServiceTier } from "./types";
 
 const SUPPORTED_REASONING_EFFORTS = ["default", "none", "minimal", "low", "medium", "high", "xhigh"];
 
+/**
+ * Runs a route handler, answering a thrown error as `{ error }`: validation failures (and missing lane
+ * audio) are client errors, everything else a server failure.
+ */
+export async function respond<T>(set: RouteSet, run: () => Promise<T>): Promise<T | { error: string }> {
+  try {
+    return await run();
+  } catch (error) {
+    const message = getErrorMessage(error);
+    const isClientError = message.includes("required") || message.includes("must") || message.includes("missing_speaker_audio");
+    set.status = isClientError ? 400 : 500;
+    return { error: message };
+  }
+}
+
+/** The request's model, or the configured default when it is absent or blank. */
+export function resolveModel(model: string | undefined): string {
+  return model?.trim() || config.openRouterModel;
+}
+
 /** Drafting and broker requests run on OpenRouter's flex tier unless the request picks one. */
 export function resolveServiceTier(value: OpenRouterServiceTier | undefined): OpenRouterServiceTier {
-  return value === "default" || value === "priority" || value === "flex" ? value : "flex";
+  return value ?? "flex";
+}
+
+/** "default" defers to the provider; an absent effort uses `fallback`. */
+export function resolveReasoningEffort(
+  value: DraftReasoningEffort | undefined,
+  fallback?: OpenRouterReasoningEffort
+): OpenRouterReasoningEffort | undefined {
+  return value === "default" ? undefined : value ?? fallback;
+}
+
+/** Optional JSON fields may be omitted or null. */
+export function isProvided(value: unknown): boolean {
+  return value !== undefined && value !== null;
 }
 
 /** Validates the user key and optional OpenRouter options shared by drafting and broker requests. */
@@ -14,14 +48,12 @@ export function assertModelOptions(body: Record<string, unknown>): void {
     throw new Error("openRouterApiKey is required.");
   }
 
-  if ("model" in body && body.model !== undefined && body.model !== null && typeof body.model !== "string") {
+  if (isProvided(body.model) && typeof body.model !== "string") {
     throw new Error("model must be a string when provided.");
   }
 
   if (
-    "serviceTier" in body &&
-    body.serviceTier !== undefined &&
-    body.serviceTier !== null &&
+    isProvided(body.serviceTier) &&
     body.serviceTier !== "default" &&
     body.serviceTier !== "flex" &&
     body.serviceTier !== "priority"
@@ -30,9 +62,7 @@ export function assertModelOptions(body: Record<string, unknown>): void {
   }
 
   if (
-    "reasoningEffort" in body &&
-    body.reasoningEffort !== undefined &&
-    body.reasoningEffort !== null &&
+    isProvided(body.reasoningEffort) &&
     (typeof body.reasoningEffort !== "string" || !SUPPORTED_REASONING_EFFORTS.includes(body.reasoningEffort))
   ) {
     throw new Error("reasoningEffort must be default, none, minimal, low, medium, high, or xhigh when provided.");
@@ -59,6 +89,9 @@ function parseAudioTrackMeta(key: string, value: unknown): { speakerKey?: string
   };
 }
 
+const AUDIO_TRACK_PREFIX = "audioTrack:";
+const AUDIO_TRACK_META_PREFIX = "audioTrackMeta:";
+
 /**
  * Accepts either a JSON body or multipart form data carrying a JSON `payload`
  * field plus `audioTrack:<id>` files and optional `audioTrackMeta:<id>` JSON.
@@ -81,10 +114,7 @@ export async function parseRequestWithAudioTracks<T>(
 
   const audioTrackMetaById = new Map<string, { speakerKey?: string; trackLabel?: string }>();
   for (const [key, value] of Object.entries(body)) {
-    if (!key.startsWith("audioTrackMeta:")) {
-      continue;
-    }
-    const trackId = key.split(":").slice(1).join(":");
+    const trackId = key.startsWith(AUDIO_TRACK_META_PREFIX) ? key.slice(AUDIO_TRACK_META_PREFIX.length) : "";
     if (trackId) {
       audioTrackMetaById.set(trackId, parseAudioTrackMeta(key, value));
     }
@@ -92,18 +122,17 @@ export async function parseRequestWithAudioTracks<T>(
 
   const audioTracks: AudioCueAudioTrackInput[] = [];
   for (const [key, value] of Object.entries(body)) {
-    if (!key.startsWith("audioTrack:")) {
+    if (!key.startsWith(AUDIO_TRACK_PREFIX)) {
       continue;
     }
-    const values = Array.isArray(value) ? value : [value];
-    for (const item of values) {
+    for (const item of Array.isArray(value) ? value : [value]) {
       if (!(item instanceof File)) {
         continue;
       }
-      const trackId = key.split(":").slice(1).join(":") || `audio-${audioTracks.length + 1}`;
+      const trackId = key.slice(AUDIO_TRACK_PREFIX.length) || `audio-${audioTracks.length + 1}`;
       audioTracks.push({
         trackId,
-        ...(audioTrackMetaById.get(trackId) || {}),
+        ...audioTrackMetaById.get(trackId),
         fileName: item.name || `${key}.bin`,
         mimeType: item.type || "application/octet-stream",
         bytes: new Uint8Array(await item.arrayBuffer())
