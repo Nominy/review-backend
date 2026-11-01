@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import * as crypto from 'node:crypto';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { config } from "../../config";
@@ -12,7 +12,7 @@ import { buildPreparedPayload } from './service';
 import { generateGrades } from "../grading/service";
 import { CATEGORIES } from './rules';
 import { listTemplatesLabData, persistApprovedTemplateSuggestion, saveTemplatesLabDraft } from './template-admin';
-import { resetTemplateRegistryCache } from './template-registry';
+import { getTemplateRegistry, resetTemplateRegistryCache } from './template-registry';
 import { generateTemplateSuggestions } from './template-suggestion-engine';
 
 let directory: string;
@@ -261,6 +261,11 @@ it('rejects a Lab save that reuses a template id across categories as a client e
   const [first, second] = categories;
   second.templates.push({ ...first.templates[0] });
   await expect(saveTemplatesLabDraft({ categories })).rejects.toMatchObject({ statusCode: 400, message: `Duplicate template id: ${first.templates[0].id}` });
+});
+it('seeds the default templates into an existing but empty template directory', () => {
+  // A freshly mounted volume, or a seed copy interrupted after mkdir, leaves the directory without template files.
+  mkdirSync(process.env.TEMPLATE_REGISTRY_DIR!, { recursive: true });
+  expect(getTemplateRegistry().templatesByCategory['Word Accuracy'].length).toBeGreaterThan(0);
 });
 // Runs the browser workbench against a minimal DOM stub: just enough elements, selectors and events for app.js.
 async function loadTemplateWorkbench(categories: unknown[], storedStage: string | null = null) {

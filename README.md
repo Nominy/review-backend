@@ -61,6 +61,6 @@ bun run pm2:restart
 
 PM2 captures stdout at `logs/pm2/review-backend.out.log` and stderr at `logs/pm2/review-backend.error.log`. `ANALYTICS_LOG_PATH` must point to the stdout file for history browsing. Review analytics, including original and reviewed transcript text, are always written to stdout; there is no toggle, so restrict access to the PM2 logs and protect admin/history credentials.
 
-Preserve ignored `templates/` and `data/` across deployments. Missing template directories are seeded from bundled defaults; existing production edits remain local. Preserve `docs/prompts/` and `docs/reference/`, including runtime CSV reference data.
+Preserve ignored `templates/` and `data/` across deployments. Missing or empty template directories (no `*.json` files) are seeded from bundled defaults; existing production edits remain local. Preserve `docs/prompts/` and `docs/reference/`, including runtime CSV reference data.
 
 To refresh bundled rule sources: `node scripts/import-review-guidelines.mjs <babel-rules-directory>`. To apply targeted template corrections: `node scripts/refresh-review-templates.mjs <template-directory>`; backups go to `data/guideline-migration-backups`.

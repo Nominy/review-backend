@@ -167,11 +167,13 @@ export function sortTemplates(left: TemplateDefinition, right: TemplateDefinitio
 }
 
 function ensureTemplateDirectory(): void {
-  if (existsSync(templateDirectory())) {
+  const directory = templateDirectory();
+  // An existing directory without template files (a fresh volume mount, or a seed copy interrupted after mkdir) is seeded too.
+  if (existsSync(directory) && readdirSync(directory).some((name) => name.endsWith(".json"))) {
     return;
   }
-  mkdirSync(templateDirectory(), { recursive: true });
-  cpSync(DEFAULT_TEMPLATE_DIR, templateDirectory(), { recursive: true });
+  mkdirSync(directory, { recursive: true });
+  cpSync(DEFAULT_TEMPLATE_DIR, directory, { recursive: true });
 }
 
 export function readTemplateRegistryFiles(): TemplateRegistryDiskSnapshot {
