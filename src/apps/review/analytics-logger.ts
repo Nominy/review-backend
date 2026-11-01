@@ -29,7 +29,7 @@ type ReviewAnalyticsLogEntry = {
   metadata: Record<string, unknown>;
 };
 
-export function stateToText(state: NormalizedState): string {
+function stateToText(state: NormalizedState): string {
   if (!Array.isArray(state.annotations) || state.annotations.length === 0) {
     return "";
   }
@@ -42,6 +42,23 @@ export function stateToText(state: NormalizedState): string {
   });
 
   return ordered.map((annotation) => annotation.content || "").join("\n").trim();
+}
+
+/** Logs the plain original/reviewed transcript texts of one review action. */
+export async function logReviewTextPair(input: {
+  reviewActionId: string;
+  original: NormalizedState;
+  current: NormalizedState;
+}): Promise<void> {
+  writeStructuredLog({
+    logType: "review_pair",
+    loggedAt: new Date().toISOString(),
+    reviewActionId: input.reviewActionId,
+    originalCapturedAt: input.original.capturedAt || "",
+    currentCapturedAt: input.current.capturedAt || "",
+    originalText: stateToText(input.original),
+    reviewedText: stateToText(input.current)
+  });
 }
 
 function extractTemplateMetadata(aiReview: unknown): {

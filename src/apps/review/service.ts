@@ -5,8 +5,7 @@ import { buildPrompts } from "./prompt";
 import { sendToOpenRouter } from "./openrouter";
 import { runDeterministicRules } from "./deterministic-rules";
 import { config } from "../../config";
-import { logReviewTextPair } from "./review-pair-logger";
-import { logReviewAnalytics } from "./analytics-logger";
+import { logReviewAnalytics, logReviewTextPair } from "./analytics-logger";
 import { getTemplateRegistry, type LoadedTemplateRegistry } from "./template-registry";
 import {
   createReviewSession as createStoredReviewSession,
