@@ -547,6 +547,9 @@ describe("createApp", () => {
     const cases: Array<[string, unknown, string]> = [
       ["/api/review/generate", { reviewActionId: "r", original: state, current: state, babelDiff: 5 }, "babelDiff must be an object"],
       ["/api/trpc/transcriptions.submitTranscriptReviewAction", { reviewActionId: "r", original: state, current: state, inputBoxes: 5 }, "inputBoxes must be an object"],
+      ["/api/review/generate", { reviewActionId: "r", original: { ...state, annotations: [null] }, current: state }, "original.annotations must be an array"],
+      ["/api/review/sessions", { reviewActionId: "r", original: state, current: { ...state, annotations: [{ id: "a", content: 5, startTimeInSeconds: 0, endTimeInSeconds: 1 }] } }, "current.annotations must be an array"],
+      ["/api/trpc/transcriptions.submitTranscriptReviewAction", { reviewActionId: "r", original: { ...state, annotations: "x" }, current: state }, "original.annotations must be an array"],
       [`${session}/comments`, { sessionComment: 5 }, "sessionComment must be a string"],
       [`${session}/cards/card-1/template-match`, { templateId: " " }, "templateId must be a non-empty string"],
       [`${session}/template-suggestions/proposal-1/decision`, { decision: "maybe" }, "decision must be either approved or rejected"],

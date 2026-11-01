@@ -83,6 +83,16 @@ function assertPrepareBody(body: unknown): asserts body is PrepareBody {
   if (!isObject(body.original) || !isObject(body.current)) {
     throw badRequest("original and current are required.");
   }
+  for (const name of ["original", "current"] as const) {
+    const annotations = (body[name] as Record<string, unknown>).annotations;
+    if (annotations === undefined) continue;
+    // Metrics and analytics read these fields of every annotation; a malformed one must not reach them or the model.
+    if (!Array.isArray(annotations) || !annotations.every((annotation) =>
+      isObject(annotation) && typeof annotation.id === "string" && typeof annotation.content === "string"
+      && Number.isFinite(annotation.startTimeInSeconds) && Number.isFinite(annotation.endTimeInSeconds))) {
+      throw badRequest(`${name}.annotations must be an array of annotations with string id and content and numeric times.`);
+    }
+  }
   if (body.babelDiff !== undefined && body.babelDiff !== null && !isObject(body.babelDiff)) {
     throw badRequest("babelDiff must be an object when provided.");
   }
