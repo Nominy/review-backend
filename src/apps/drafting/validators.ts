@@ -1,8 +1,4 @@
-import type { DraftRowStatus, RowValidationResult } from "./types";
-
-function countOccurrences(text: string, needle: string): number {
-  return text.split(needle).length - 1;
-}
+import type { RowValidationResult } from "./types";
 
 function hasBalancedPairs(text: string, openChar: string, closeChar: string): boolean {
   let depth = 0;
@@ -19,20 +15,14 @@ function hasBalancedPairs(text: string, openChar: string, closeChar: string): bo
   return depth === 0;
 }
 
-function extractTagTokens(text: string): string[] {
-  return text.match(/\{[^{}]*\}|\[[^[\]]*\]|<[^<>]*>/g) ?? [];
-}
-
-function stripTagTokens(text: string): string {
-  return text.replace(/\{[^{}]*\}|\[[^[\]]*\]|<[^<>]*>/g, " ");
-}
+const TAG_TOKENS = /\{[^{}]*\}|\[[^[\]]*\]|<[^<>]*>/g;
 
 function tokenizeWords(text: string): string[] {
-  return (text.toLocaleLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(Boolean);
+  return text.toLocaleLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? [];
 }
 
 function tokenizeTranscriptWords(text: string): string[] {
-  return tokenizeWords(stripTagTokens(text));
+  return tokenizeWords(text.replace(TAG_TOKENS, " "));
 }
 
 const NUMBER_WORDS = new Set([
@@ -165,27 +155,24 @@ function levenshteinDistance(left: string, right: string): number {
   return matrix[left.length][right.length];
 }
 
-function fail(originalText: string, warnings: string[]): RowValidationResult {
+function fail(originalText: string, warning: string): RowValidationResult {
   return {
     acceptedText: originalText,
     status: "failed",
-    warnings,
-    usedFallback: true
+    warnings: [warning]
   };
 }
 
-export function validateRewrittenRow(originalText: string, rewrittenText: string): RowValidationResult {
-  const warnings: string[] = [];
-  const original = originalText ?? "";
-  const rewritten = rewrittenText ?? "";
-  const trimmed = rewritten.trim();
+/** Accepts the trimmed model text unless it is structurally broken; drift is reported as warnings only. */
+export function validateRewrittenRow(original: string, rewrittenText: string): RowValidationResult {
+  const trimmed = rewrittenText.trim();
 
   if (!trimmed) {
-    return fail(original, ["empty_output"]);
+    return fail(original, "empty_output");
   }
 
   if (trimmed.includes("\n")) {
-    return fail(original, ["newline_drift"]);
+    return fail(original, "newline_drift");
   }
 
   if (
@@ -193,66 +180,56 @@ export function validateRewrittenRow(originalText: string, rewrittenText: string
     !hasBalancedPairs(trimmed, "{", "}") ||
     !hasBalancedPairs(trimmed, "(", ")")
   ) {
-    return fail(original, ["bracket_imbalance"]);
+    return fail(original, "bracket_imbalance");
   }
 
-  const originalQuotes = countOccurrences(original, "\"");
-  const rewrittenQuotes = countOccurrences(trimmed, "\"");
-  if (rewrittenQuotes % 2 !== 0 || (originalQuotes % 2 === 0 && rewrittenQuotes % 2 !== 0)) {
-    return fail(original, ["quote_imbalance"]);
+  // `n` quotes split the text into `n + 1` pieces, so an even piece count means an unpaired quote.
+  if (trimmed.split("\"").length % 2 === 0) {
+    return fail(original, "quote_imbalance");
   }
 
-  if (JSON.stringify(extractTagTokens(original)) !== JSON.stringify(extractTagTokens(trimmed))) {
+  if (trimmed === original) {
+    return { acceptedText: trimmed, status: "unchanged", warnings: [] };
+  }
+
+  const warnings: string[] = [];
+  if (JSON.stringify(original.match(TAG_TOKENS) ?? []) !== JSON.stringify(trimmed.match(TAG_TOKENS) ?? [])) {
     warnings.push("tag_drift");
   }
 
-  const maxLength = Math.max(original.length, trimmed.length, 1);
-  const distance = levenshteinDistance(original, trimmed);
-  const distanceRatio = distance / maxLength;
+  if (!tokensMatchExceptNumericNormalization(tokenizeTranscriptWords(original), tokenizeTranscriptWords(trimmed))) {
+    warnings.push("word_drift");
+  }
+
+  const isLongRow = original.length > 20;
+  if (
+    isLongRow &&
+    (trimmed.length > original.length * 3 + 40 || trimmed.length < Math.max(1, original.length * 0.2))
+  ) {
+    warnings.push("length_drift");
+  }
+
+  const distanceRatio = levenshteinDistance(original, trimmed) / Math.max(original.length, trimmed.length, 1);
   const originalTokens = new Set(tokenizeWords(original));
   const rewrittenTokens = new Set(tokenizeWords(trimmed));
   const sharedTokenCount = Array.from(originalTokens).filter((token) => rewrittenTokens.has(token)).length;
   const overlapRatio =
     originalTokens.size === 0 && rewrittenTokens.size === 0 ? 1 : sharedTokenCount / Math.max(originalTokens.size, 1);
-
-  let status: DraftRowStatus = "rewritten";
-  if (trimmed === original) {
-    status = "unchanged";
-  }
-
-  const originalTranscriptTokens = tokenizeTranscriptWords(original);
-  const rewrittenTranscriptTokens = tokenizeTranscriptWords(trimmed);
-  if (
-    status === "rewritten" &&
-    !tokensMatchExceptNumericNormalization(originalTranscriptTokens, rewrittenTranscriptTokens)
-  ) {
-    warnings.push("word_drift");
-  }
-
-  if (
-    (trimmed.length > original.length * 3 + 40 || trimmed.length < Math.max(1, original.length * 0.2)) &&
-    original.length > 20 &&
-    status === "rewritten"
-  ) {
-    warnings.push("length_drift");
-  }
-
-  if ((distanceRatio > 0.85 || overlapRatio < 0.35) && original.length > 20 && status === "rewritten") {
+  if (isLongRow && (distanceRatio > 0.85 || overlapRatio < 0.35)) {
     warnings.push("edit_distance_drift");
   }
 
-  if (distanceRatio > 0.6 && status === "rewritten") {
+  if (distanceRatio > 0.6) {
     warnings.push("large_edit_distance");
   }
 
-  if (trimmed.length !== original.length && status === "rewritten") {
+  if (trimmed.length !== original.length) {
     warnings.push("length_delta");
   }
 
   return {
     acceptedText: trimmed,
-    status,
-    warnings,
-    usedFallback: false
+    status: "rewritten",
+    warnings
   };
 }

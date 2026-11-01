@@ -8,8 +8,7 @@ describe("validateRewrittenRow", () => {
     expect(result).toEqual({
       acceptedText: "hello",
       status: "failed",
-      warnings: ["empty_output"],
-      usedFallback: true
+      warnings: ["empty_output"]
     });
   });
 
@@ -17,7 +16,6 @@ describe("validateRewrittenRow", () => {
     const result = validateRewrittenRow("{music} hello", "hello");
 
     expect(result.status).toBe("rewritten");
-    expect(result.usedFallback).toBe(false);
     expect(result.acceptedText).toBe("hello");
     expect(result.warnings).toContain("tag_drift");
   });
@@ -29,7 +27,6 @@ describe("validateRewrittenRow", () => {
     );
 
     expect(result.status).toBe("rewritten");
-    expect(result.usedFallback).toBe(false);
     expect(result.acceptedText).toBe("I have 123 {SKAZ: one two three} apples.");
     expect(result.warnings).toContain("tag_drift");
   });
@@ -38,7 +35,6 @@ describe("validateRewrittenRow", () => {
     const result = validateRewrittenRow("m.", "uh-huh.");
 
     expect(result.status).toBe("rewritten");
-    expect(result.usedFallback).toBe(false);
     expect(result.acceptedText).toBe("uh-huh.");
     expect(result.warnings).toContain("word_drift");
   });
@@ -47,7 +43,6 @@ describe("validateRewrittenRow", () => {
     const result = validateRewrittenRow("this is a fairly long source row for validation", "completely different text");
 
     expect(result.status).toBe("rewritten");
-    expect(result.usedFallback).toBe(false);
     expect(result.acceptedText).toBe("completely different text");
     expect(result.warnings).toContain("word_drift");
   });
@@ -56,7 +51,6 @@ describe("validateRewrittenRow", () => {
     const result = validateRewrittenRow("i have 2 cats", "I have 3 cats.");
 
     expect(result.status).toBe("rewritten");
-    expect(result.usedFallback).toBe(false);
     expect(result.acceptedText).toBe("I have 3 cats.");
     expect(result.warnings).toContain("length_delta");
   });
@@ -67,8 +61,7 @@ describe("validateRewrittenRow", () => {
     expect(result).toEqual({
       acceptedText: "Well yes, probably.",
       status: "rewritten",
-      warnings: ["length_delta"],
-      usedFallback: false
+      warnings: ["length_delta"]
     });
   });
 
@@ -76,7 +69,6 @@ describe("validateRewrittenRow", () => {
     const result = validateRewrittenRow("Hello.", "[laugh] Hello.");
 
     expect(result.status).toBe("rewritten");
-    expect(result.usedFallback).toBe(false);
     expect(result.acceptedText).toBe("[laugh] Hello.");
     expect(result.warnings).toContain("tag_drift");
   });

@@ -185,7 +185,6 @@ export interface RowValidationResult {
   acceptedText: string;
   status: DraftRowStatus;
   warnings: string[];
-  usedFallback: boolean;
 }
 
 export interface RewriteRowDeps {
