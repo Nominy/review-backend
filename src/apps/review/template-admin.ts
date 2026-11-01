@@ -203,6 +203,11 @@ function findTemplateById(
   return null;
 }
 
+/** Whether a template file defines `templateId`, enabled or disabled. */
+export function templateExists(templateId: string): boolean {
+  return !!findTemplateById(readTemplateRegistryFiles(), templateId);
+}
+
 function buildPendingDraftTemplateId(
   item: PendingTemplateProposalQueueItem,
   category: CategoryName

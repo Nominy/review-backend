@@ -13,7 +13,7 @@ import {
   updateReviewSession
 } from "./review-sessions";
 import { appendPendingTemplateProposal } from "./pending-template-proposals";
-import { persistApprovedTemplateSuggestion } from "./template-admin";
+import { persistApprovedTemplateSuggestion, templateExists } from "./template-admin";
 import { clipNote, renderFeedbackFromTemplateMatches, renderTemplateOpinionText } from "./template-renderer";
 import { extractChanges } from "./change-extractor";
 import { generateTemplateSuggestions } from "./template-suggestion-engine";
@@ -567,10 +567,16 @@ export async function decideInteractiveTemplateSuggestion(input: {
   decision: "approved" | "rejected";
 }): Promise<CreateReviewSessionResponse> {
   let decided!: TemplateSuggestionProposal;
-  // Unknown proposals throw inside the updater so a failed decision never rewrites the session.
+  // Unknown proposals and missing approval targets throw inside the updater so a failed decision never rewrites the session.
   const session = await updateReviewSession(config.reviewSessionsDir, input.sessionId, (current) => {
-    if (!current.proposals.some((item) => item.proposalId === input.proposalId)) {
+    const proposal = current.proposals.find((item) => item.proposalId === input.proposalId);
+    if (!proposal) {
       throw new Error("Template suggestion not found.");
+    }
+    // Approving an update or disable of a template that no file defines would otherwise change nothing yet report success.
+    if (input.decision === "approved" && proposal.operation !== "create_template"
+      && !templateExists(String(proposal.targetTemplateId || "").trim())) {
+      throw new Error(`Template ${proposal.targetTemplateId} not found.`);
     }
     const decidedAt = new Date().toISOString();
     const proposals = current.proposals.map((item) =>

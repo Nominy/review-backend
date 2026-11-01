@@ -700,6 +700,58 @@ describe("createApp", () => {
     }
   });
 
+  it("rejects approving an update or disable suggestion whose target template does not exist", async () => {
+    const logged = spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(join(tmpdir(), "review-session-missing-target-"));
+    const previous = { sessionsDir: config.reviewSessionsDir, pending: config.pendingTemplateProposalPath, testMode: config.openRouterTestMode, templates: process.env.TEMPLATE_REGISTRY_DIR };
+    config.reviewSessionsDir = join(directory, "sessions");
+    config.pendingTemplateProposalPath = join(directory, "pending.json");
+    config.openRouterTestMode = true;
+    process.env.TEMPLATE_REGISTRY_DIR = join(directory, "templates");
+    resetTemplateRegistryCache();
+    const state = (actionId: string, actionLevel: number) => ({
+      actionId, actionLevel, actionDecision: "", annotations: [], recordings: [], lintErrors: [], capturedAt: ""
+    });
+    try {
+      const app = createApp();
+      const post = (path: string, body: unknown) => app.handle(new Request(`http://localhost/api/review/sessions${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-OpenRouter-Key": "sk-or-unit" },
+        body: JSON.stringify(body)
+      }));
+      const created = await (await post("", { reviewActionId: "action-2", original: state("action-1", 1), current: state("action-2", 2) })).json();
+      const file = join(config.reviewSessionsDir, `${created.sessionId}.json`);
+      const proposal = (proposalId: string, operation: string) => ({
+        proposalId, operation, category: "Word Accuracy", targetTemplateId: "word_accuracy.missing", title: "T", description: "D",
+        reportTexts: ["R"], reason: "why", sourceCardIds: ["session"], decision: "pending"
+      });
+      const before = JSON.stringify({
+        ...JSON.parse(readFileSync(file, "utf8")),
+        updatedAt: "2000-01-01T00:00:00.000Z",
+        proposals: [proposal("update-1", "update_template"), proposal("disable-1", "disable_template")]
+      });
+      writeFileSync(file, before);
+      const templatesBefore = getTemplateRegistry().registryVersion;
+
+      for (const proposalId of ["update-1", "disable-1"]) {
+        const response = await post(`/${created.sessionId}/template-suggestions/${proposalId}/decision`, { decision: "approved" });
+        expect({ proposalId, status: response.status }).toEqual({ proposalId, status: 404 });
+        expect((await response.json()).error).toBe("Template word_accuracy.missing not found.");
+      }
+      expect(readFileSync(file, "utf8")).toBe(before);
+      expect(getTemplateRegistry().registryVersion).toBe(templatesBefore);
+    } finally {
+      logged.mockRestore();
+      config.reviewSessionsDir = previous.sessionsDir;
+      config.pendingTemplateProposalPath = previous.pending;
+      config.openRouterTestMode = previous.testMode;
+      if (previous.templates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
+      else process.env.TEMPLATE_REGISTRY_DIR = previous.templates;
+      resetTemplateRegistryCache();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("keeps the newer template suggestion list when an older overlapping generation finishes last", async () => {
     const logged = spyOn(console, "log").mockImplementation(() => {});
     const directory = mkdtempSync(join(tmpdir(), "review-session-suggestions-"));
