@@ -78,20 +78,17 @@ export function buildUserPrompt(context: RowRewriteContext): string {
     ]
     : [];
 
-  const neighborContextLines = [
-    "Контекст соседних строк того же говорящего (только для понимания; не копируй из них слова в текущую строку):",
-    context.previousRow
-      ? `Предыдущая: time=${context.previousRow.startSeconds ?? "?"}-${context.previousRow.endSeconds ?? "?"} text=${JSON.stringify(context.previousRow.text)}`
-      : "Предыдущая: (нет)",
-    context.nextRow
-      ? `Следующая: time=${context.nextRow.startSeconds ?? "?"}-${context.nextRow.endSeconds ?? "?"} text=${JSON.stringify(context.nextRow.text)}`
-      : "Следующая: (нет)",
-    ""
-  ];
+  const neighborLine = (label: string, row: RowRewriteContext["previousRow"]): string =>
+    row
+      ? `${label}: time=${row.startSeconds ?? "?"}-${row.endSeconds ?? "?"} text=${JSON.stringify(row.text)}`
+      : `${label}: (нет)`;
 
   return [
     "Преобразуй только текущую строку по правилам выше.",
-    ...neighborContextLines,
+    "Контекст соседних строк того же говорящего (только для понимания; не копируй из них слова в текущую строку):",
+    neighborLine("Предыдущая", context.previousRow),
+    neighborLine("Следующая", context.nextRow),
+    "",
     "Сохраняй исходные слова и порядок слов максимально близко к оригиналу.",
     ...(context.audioClips?.length
       ? [
@@ -100,11 +97,7 @@ export function buildUserPrompt(context: RowRewriteContext): string {
         ]
       : [
           "Do not replace transcript words. Trust the human-written words over any transcription guess.",
-          "Allowed edits without audio are tags, punctuation, numeric normalization, and context-supported е-to-ё spelling corrections. The е-to-ё correction is an explicit exception to word preservation, not permission to rewrite vocabulary or substitute a different meaning."
-        ]),
-    ...(context.audioClips?.length
-      ? []
-      : [
+          "Allowed edits without audio are tags, punctuation, numeric normalization, and context-supported е-to-ё spelling corrections. The е-to-ё correction is an explicit exception to word preservation, not permission to rewrite vocabulary or substitute a different meaning.",
           "Не удаляй, не переформулируй и не переставляй никакие теги, которые уже были в исходной строке. Сохрани их буквально, включая скобки, регистр, пробелы и позицию относительно слов."
         ]),
     "В текущей строке восстанавливай ё вместо е по смыслу и грамматическому контексту, в том числе без аудио: 'все прошло' -> 'всё прошло', 'он еще придет' -> 'он ещё придёт', но 'все пришли' оставь без изменения. Не заменяй е механически и не меняй смысл. Если чтение е/ё неоднозначно и контекста недостаточно, сохрани исходное написание; уже правильную ё сохраняй. Существующие теги по-прежнему сохраняй согласно правилам выше.",
