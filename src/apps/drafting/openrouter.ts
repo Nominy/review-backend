@@ -13,18 +13,18 @@ export function stripCodeFences(content: string): string {
   return fencedMatch ? fencedMatch[1].trim() : trimmed;
 }
 
+const JSON_ESCAPES: Record<string, string> = { "\"": "\"", "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
 function tryRecoverSingleFieldResponse(content: string): string | null {
   const match = content.match(/"rewrittenText"\s*:\s*"([\s\S]*)"\s*}\s*$/);
   if (!match) {
     return null;
   }
 
-  return match[1]
-    .replace(/\\"/g, "\"")
-    .replace(/\\n/g, "\n")
-    .replace(/\\r/g, "\r")
-    .replace(/\\t/g, "\t")
-    .replace(/\\\\/g, "\\");
+  // One pass, so an escaped backslash is never re-read as the start of another escape ("\\n" stays "\n" text).
+  return match[1].replace(/\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g, (_, hex: string | undefined, char: string | undefined) =>
+    hex ? String.fromCharCode(Number.parseInt(hex, 16)) : JSON_ESCAPES[char!]!
+  );
 }
 
 export function parseResponseText(content: string): string {

@@ -29,6 +29,11 @@ describe("parseResponseText", () => {
     expect(parseResponseText(malformed)).toBe("Он сказал: \"да\", и ушёл.");
   });
 
+  test("decodes each escape of a recovered rewrittenText once, including escaped backslashes and unicode", () => {
+    const malformed = String.raw`{"rewrittenText":"Он сказал: "да", путь C:\\new \u00abок\u00bb\nдальше."}`;
+    expect(parseResponseText(malformed)).toBe("Он сказал: \"да\", путь C:\\new «ок»\nдальше.");
+  });
+
   test("accepts fenced json payloads", () => {
     const fenced = "```json\n{\"rewrittenText\":\"Ну, ладно.\"}\n```";
     expect(parseResponseText(fenced)).toBe("Ну, ладно.");
