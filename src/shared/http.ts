@@ -25,3 +25,17 @@ export function getErrorStatus(error: unknown, fallback = 500): number {
 export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+/** Runs a route handler, answering a thrown error as `{ error }` with the status `statusFor` picks. */
+export async function respond<T>(
+  set: RouteSet,
+  statusFor: (error: unknown) => number,
+  run: () => T | Promise<T>
+): Promise<T | { error: string }> {
+  try {
+    return await run();
+  } catch (error) {
+    set.status = statusFor(error);
+    return { error: getErrorMessage(error) };
+  }
+}

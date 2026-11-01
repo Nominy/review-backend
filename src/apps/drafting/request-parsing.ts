@@ -1,22 +1,13 @@
 import { config } from "../../config";
-import { getErrorMessage, isObject, type RouteSet } from "../../shared/http";
+import { getErrorMessage, isObject } from "../../shared/http";
 import type { AudioCueAudioTrackInput, DraftReasoningEffort, OpenRouterReasoningEffort, OpenRouterServiceTier } from "./types";
 
 const SUPPORTED_REASONING_EFFORTS = ["default", "none", "minimal", "low", "medium", "high", "xhigh"];
 
-/**
- * Runs a route handler, answering a thrown error as `{ error }`: validation failures (and missing lane
- * audio) are client errors, everything else a server failure.
- */
-export async function respond<T>(set: RouteSet, run: () => Promise<T>): Promise<T | { error: string }> {
-  try {
-    return await run();
-  } catch (error) {
-    const message = getErrorMessage(error);
-    const isClientError = message.includes("required") || message.includes("must") || message.includes("missing_speaker_audio");
-    set.status = isClientError ? 400 : 500;
-    return { error: message };
-  }
+/** Drafting and broker errors: validation failures (and missing lane audio) are client errors, everything else a server failure. */
+export function draftingErrorStatus(error: unknown): number {
+  const message = getErrorMessage(error);
+  return message.includes("required") || message.includes("must") || message.includes("missing_speaker_audio") ? 400 : 500;
 }
 
 /** The request's model, or the configured default when it is absent or blank. */

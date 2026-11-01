@@ -1,9 +1,9 @@
 import type { Elysia } from "elysia";
-import { getErrorMessage, isObject } from "../../shared/http";
+import { getErrorMessage, isObject, respond } from "../../shared/http";
 import { positiveIntegerEnv } from "../../shared/env";
 import { getOrStartDraftSession } from "./session-store";
 import { generateDraft } from "./service";
-import { assertModelOptions, isProvided, parseRequestWithAudioTracks, respond } from "./request-parsing";
+import { assertModelOptions, draftingErrorStatus, isProvided, parseRequestWithAudioTracks } from "./request-parsing";
 import type { AudioCueAudioTrackInput, DraftingTranscriptRowInput, GenerateDraftRequest } from "./types";
 
 type AnyElysia = Elysia<any, any, any, any, any, any, any>;
@@ -140,7 +140,7 @@ function streamDraft(request: GenerateDraftRequest, audioTracks: AudioCueAudioTr
 export function registerDraftingRoutes(app: AnyElysia): void {
   app.post("/api/draft/generate", ({ body, set }) => {
     debugLog("generate request");
-    return respond(set, async () => {
+    return respond(set, draftingErrorStatus, async () => {
       const { request, audioTracks } = await parseGenerateDraftBody(body);
       return getOrStartDraftSession(request, () => generateDraft(request, { audioTracks }));
     });
@@ -148,7 +148,7 @@ export function registerDraftingRoutes(app: AnyElysia): void {
 
   app.post("/api/draft/generate/stream", ({ body, set }) => {
     debugLog("generate/stream request");
-    return respond(set, async () => {
+    return respond(set, draftingErrorStatus, async () => {
       const { request, audioTracks } = await parseGenerateDraftBody(body);
       return streamDraft(request, audioTracks);
     });

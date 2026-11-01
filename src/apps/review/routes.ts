@@ -29,7 +29,8 @@ import {
   badRequest,
   getErrorMessage,
   getErrorStatus,
-  isObject
+  isObject,
+  respond
 } from "../../shared/http";
 
 type PrepareBody = {
@@ -204,6 +205,16 @@ function requireTemplatesLabAccess(
   return { error: "Unauthorized" };
 }
 
+/** A Templates Lab JSON route: access-checked, then answered like any other route. */
+function labApi<T>(
+  headers: Record<string, string | undefined>,
+  set: RouteSet,
+  statusFor: (error: unknown) => number,
+  run: () => T | Promise<T>
+) {
+  return requireTemplatesLabAccess(headers.authorization, set) || respond(set, statusFor, run);
+}
+
 export function registerReviewRoutes(app: AnyElysia): AnyElysia {
   app.get('/api/templates-lab/guidelines', ({ headers, set }) => {
     const blocked = requireTemplatesLabAccess(headers.authorization, set);
@@ -218,37 +229,25 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
     if (!(await file.exists())) { set.status = 503; return { error: 'Babel recreation assets are not installed. Run npm run build:lab on the backend checkout.' }; }
     return file;
   });
-  app.get('/api/templates-lab/recent', async ({ headers, set }) => {
-    const blocked = requireTemplatesLabAccess(headers.authorization, set);
-    if (blocked) return blocked;
-    try { return await listLabTasks(); }
-    catch (error) { set.status = 500; return { error: getErrorMessage(error) }; }
-  }).post('/api/templates-lab/pin', async ({ headers, body, set }) => {
-    const blocked = requireTemplatesLabAccess(headers.authorization, set);
-    if (blocked) return blocked;
-    try {
+  app.get('/api/templates-lab/recent', ({ headers, set }) =>
+    labApi(headers, set, () => 500, listLabTasks)
+  ).post('/api/templates-lab/pin', ({ headers, body, set }) =>
+    labApi(headers, set, () => 400, () => {
       if (!isObject(body) || typeof body.pinned !== 'boolean' || (body.pinned ? typeof body.historyId !== 'string' : typeof body.reviewActionId !== 'string')) throw new Error('Pin state and task identifier are required.');
-      return await setLabTaskPin(body as { pinned: boolean; historyId?: string; reviewActionId?: string });
-    } catch (error) { set.status = 400; return { error: getErrorMessage(error) }; }
-  }).get('/api/templates-lab/prompts', ({ headers, set }) => {
-    const blocked = requireTemplatesLabAccess(headers.authorization, set);
-    if (blocked) return blocked;
-    try { return labPromptSettings(); }
-    catch (error) { set.status = 500; return { error: getErrorMessage(error) }; }
-  }).post('/api/templates-lab/prompts', ({ headers, body, set }) => {
-    const blocked = requireTemplatesLabAccess(headers.authorization, set);
-    if (blocked) return blocked;
-    try {
+      return setLabTaskPin(body as { pinned: boolean; historyId?: string; reviewActionId?: string });
+    })
+  ).get('/api/templates-lab/prompts', ({ headers, set }) =>
+    labApi(headers, set, () => 500, labPromptSettings)
+  ).post('/api/templates-lab/prompts', ({ headers, body, set }) =>
+    labApi(headers, set, (error) => getErrorStatus(error, 400), () => {
       if (!isObject(body) || typeof body.revision !== 'string') throw new Error('Prompt revision is required.');
       validatePromptSettings(body.settings);
       return savePromptSettings(body.settings, body.revision);
-    } catch (error) { set.status = getErrorStatus(error, 400); return { error: getErrorMessage(error) }; }
-  }).post('/api/templates-lab/replay', async ({ headers, body, set }) => {
-    const blocked = requireTemplatesLabAccess(headers.authorization, set);
-    if (blocked) return blocked;
-    try { return await replayLabTask(body, isObject(body) && body.previewOnly === true ? '' : requestApiKey(headers), requestModel(headers)); }
-    catch (error) { set.status = getErrorStatus(error, 502); return { error: getErrorMessage(error) }; }
-  });
+    })
+  ).post('/api/templates-lab/replay', ({ headers, body, set }) =>
+    labApi(headers, set, (error) => getErrorStatus(error, 502), () =>
+      replayLabTask(body, isObject(body) && body.previewOnly === true ? '' : requestApiKey(headers), requestModel(headers)))
+  );
   for (const [path, file] of Object.entries(TEMPLATES_LAB_FILES)) app.get(path, ({ headers, set }) => {
     const blocked = requireTemplatesLabAccess(headers.authorization, set);
     return blocked || Bun.file(fileURLToPath(new URL("./templates-lab/" + file, import.meta.url)));
@@ -260,190 +259,116 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
     if (!(await file.exists())) { set.status = 503; return { error: 'Run npm run build:lab to install Review Lab assets.' }; }
     return file;
   });
-  app.get('/api/review/key-usage', async ({ headers, set }) => {
-    try { return await keyUsage(headers['x-openrouter-key']); }
-    catch (error) { set.status = 400; return { error: getErrorMessage(error) }; }
-  });
+  app.get('/api/review/key-usage', ({ headers, set }) =>
+    respond(set, () => 400, () => keyUsage(headers['x-openrouter-key']))
+  );
   for (const [path, run] of [
     ["/api/review/generate", generateFeedback],
     ["/api/review/sessions", createInteractiveReviewSession]
   ] as const) {
-    app.post(path, async ({ body, headers, set }) => {
-      try {
+    app.post(path, ({ body, headers, set }) =>
+      respond(set, prepareRouteStatus, async () => {
         assertPrepareBody(body);
-        return await run({
+        return run({
           reviewActionId: body.reviewActionId,
           original: body.original,
           current: body.current,
           babelDiff: body.babelDiff ?? null
         }, requestApiKey(headers), requestModel(headers));
-      } catch (error) {
-        set.status = prepareRouteStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    });
+      })
+    );
   }
   app
-    .get("/api/review/sessions/:sessionId", async ({ params, set }) => {
-      try {
-        return await getInteractiveReviewSession(params.sessionId);
-      } catch (error) {
-        set.status = sessionRouteStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .get("/api/review/templates/search", ({ query, set }) => {
-      try {
-        return searchTemplates(
-          typeof query.q === "string" ? query.q : "",
-          Number(query.limit)
-        );
-      } catch (error) {
-        set.status = getErrorStatus(error, 500);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .post("/api/review/sessions/:sessionId/comments", async ({ params, body, set }) => {
-      try {
+    .get("/api/review/sessions/:sessionId", ({ params, set }) =>
+      respond(set, sessionRouteStatus, () => getInteractiveReviewSession(params.sessionId))
+    )
+    .get("/api/review/templates/search", ({ query, set }) =>
+      respond(set, getErrorStatus, () =>
+        searchTemplates(typeof query.q === "string" ? query.q : "", Number(query.limit))
+      )
+    )
+    .post("/api/review/sessions/:sessionId/comments", ({ params, body, set }) =>
+      respond(set, sessionRouteStatus, () => {
         assertReviewSessionCommentsBody(body);
-        return await updateInteractiveReviewSessionComments({
+        return updateInteractiveReviewSessionComments({
           sessionId: params.sessionId,
           cardComments: body.cardComments,
           sessionComment: body.sessionComment
         });
-      } catch (error) {
-        set.status = sessionRouteStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .post("/api/review/sessions/:sessionId/cards/:cardId/template-match", async ({ params, body, set }) => {
-      try {
+      })
+    )
+    .post("/api/review/sessions/:sessionId/cards/:cardId/template-match", ({ params, body, set }) =>
+      respond(set, sessionRouteStatus, () => {
         assertReviewSessionTemplateMatchBody(body);
-        return await updateInteractiveReviewSessionCardTemplateMatch({
+        return updateInteractiveReviewSessionCardTemplateMatch({
           sessionId: params.sessionId,
           cardId: params.cardId,
           templateId: body.templateId.trim()
         });
-      } catch (error) {
-        set.status = sessionRouteStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .post("/api/review/sessions/:sessionId/cards/:cardId/template-clear", async ({ params, set }) => {
-      try {
-        return await clearInteractiveReviewSessionCardTemplateMatch({
-          sessionId: params.sessionId,
-          cardId: params.cardId
-        });
-      } catch (error) {
-        set.status = sessionRouteStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .post("/api/review/sessions/:sessionId/template-suggestions", async ({ params, headers, set }) => {
-      try {
-        return await generateInteractiveTemplateSuggestions({
-          sessionId: params.sessionId
-        }, requestApiKey(headers));
-      } catch (error) {
-        set.status = sessionRouteStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .post(
-      "/api/review/sessions/:sessionId/template-suggestions/:proposalId/decision",
-      async ({ params, body, set }) => {
-        try {
-          assertTemplateSuggestionDecisionBody(body);
-          return await decideInteractiveTemplateSuggestion({
-            sessionId: params.sessionId,
-            proposalId: params.proposalId,
-            decision: body.decision
-          });
-        } catch (error) {
-          set.status = sessionRouteStatus(error);
-          return { error: getErrorMessage(error) };
-        }
-      }
+      })
     )
-    .post("/api/review/sessions/:sessionId/finalize", async ({ params, body, set }) => {
-      try {
+    .post("/api/review/sessions/:sessionId/cards/:cardId/template-clear", ({ params, set }) =>
+      respond(set, sessionRouteStatus, () =>
+        clearInteractiveReviewSessionCardTemplateMatch({ sessionId: params.sessionId, cardId: params.cardId })
+      )
+    )
+    .post("/api/review/sessions/:sessionId/template-suggestions", ({ params, headers, set }) =>
+      respond(set, sessionRouteStatus, () =>
+        generateInteractiveTemplateSuggestions({ sessionId: params.sessionId }, requestApiKey(headers))
+      )
+    )
+    .post("/api/review/sessions/:sessionId/template-suggestions/:proposalId/decision", ({ params, body, set }) =>
+      respond(set, sessionRouteStatus, () => {
+        assertTemplateSuggestionDecisionBody(body);
+        return decideInteractiveTemplateSuggestion({
+          sessionId: params.sessionId,
+          proposalId: params.proposalId,
+          decision: body.decision
+        });
+      })
+    )
+    .post("/api/review/sessions/:sessionId/finalize", ({ params, body, set }) =>
+      respond(set, sessionRouteStatus, () => {
         assertFinalizeReviewSessionBody(body);
-        return await finalizeInteractiveReviewSession({
+        return finalizeInteractiveReviewSession({
           sessionId: params.sessionId,
           mode: body.mode === "skip" ? "skip" : "apply"
         });
-      } catch (error) {
-        set.status = sessionRouteStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .get("/api/review-history", async ({ headers, query, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-
-      try {
-        return await listReviewHistory({
+      })
+    )
+    .get("/api/review-history", ({ headers, query, set }) =>
+      labApi(headers, set, getErrorStatus, () =>
+        listReviewHistory({
           logPath: config.analyticsLogPath,
           limit: Number(query.limit),
           reviewActionId: typeof query.reviewActionId === "string" ? query.reviewActionId : "",
           eventType: toEventType(query.eventType) || "",
           query: typeof query.query === "string" ? query.query : ""
-        });
-      } catch (error) {
-        set.status = getErrorStatus(error, 500);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .get("/api/review-history/:historyId", async ({ headers, params, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-
-      try {
-        return await getLabTask(params.historyId);
-      } catch (error) {
+        })
+      )
+    )
+    .get("/api/review-history/:historyId", ({ headers, params, set }) =>
+      labApi(headers, set, (error) => {
+        // Unknown or malformed history IDs are 404s.
         const message = getErrorMessage(error);
-        set.status = message.includes("not found") || message.includes("Invalid history ID") ? 404 : 500;
-        return { error: message };
-      }
-    })
-    .get("/api/templates-lab/templates", async ({ headers, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-
-      try {
-        return await listTemplatesLabData();
-      } catch (error) {
-        set.status = getErrorStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .post("/api/templates-lab/save", async ({ body, headers, set }) => {
-      const blocked = requireTemplatesLabAccess(headers.authorization, set);
-      if (blocked) {
-        return blocked;
-      }
-
-      try {
+        return message.includes("not found") || message.includes("Invalid history ID") ? 404 : 500;
+      }, () => getLabTask(params.historyId))
+    )
+    .get("/api/templates-lab/templates", ({ headers, set }) =>
+      labApi(headers, set, getErrorStatus, listTemplatesLabData)
+    )
+    .post("/api/templates-lab/save", ({ body, headers, set }) =>
+      labApi(headers, set, prepareRouteStatus, () => {
         assertTemplatesLabSaveBody(body);
-        return await saveTemplatesLabDraft({
+        return saveTemplatesLabDraft({
           categories: body.categories as Parameters<typeof saveTemplatesLabDraft>[0]["categories"]
         });
-      } catch (error) {
-        set.status = prepareRouteStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    })
-    .post("/api/trpc/transcriptions.submitTranscriptReviewAction", async ({ body, set }) => {
-      try {
+      })
+    )
+    .post("/api/trpc/transcriptions.submitTranscriptReviewAction", ({ body, set }) =>
+      respond(set, prepareRouteStatus, () => {
         assertSubmitTranscriptReviewActionBody(body);
-        return await submitTranscriptReviewActionAnalytics({
+        return submitTranscriptReviewActionAnalytics({
           reviewActionId: body.reviewActionId,
           original: body.original,
           current: body.current,
@@ -452,11 +377,8 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
           aiReview: body.aiReview,
           metadata: body.metadata
         });
-      } catch (error) {
-        set.status = prepareRouteStatus(error);
-        return { error: getErrorMessage(error) };
-      }
-    });
+      })
+    );
 
   return app;
 }

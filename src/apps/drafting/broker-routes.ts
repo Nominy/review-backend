@@ -1,7 +1,7 @@
 import type { Elysia } from "elysia";
-import { isObject } from "../../shared/http";
+import { isObject, respond } from "../../shared/http";
 import { reviewRedistributionsWithModel, transcribeSegmentWithModel } from "./broker-service";
-import { assertModelOptions, parseRequestWithAudioTracks, respond } from "./request-parsing";
+import { assertModelOptions, draftingErrorStatus, parseRequestWithAudioTracks } from "./request-parsing";
 import type { BrokerRedistributeTextRequest, BrokerTranscribeSegmentRequest } from "./types";
 
 type AnyElysia = Elysia<any, any, any, any, any, any, any>;
@@ -74,14 +74,14 @@ function assertRedistributeTextBody(body: unknown): asserts body is BrokerRedist
 
 export function registerBrokerRoutes(app: AnyElysia): void {
   app.post("/api/broker/transcribe-segment", ({ body, set }) =>
-    respond(set, async () => {
+    respond(set, draftingErrorStatus, async () => {
       const { request, audioTracks } = await parseRequestWithAudioTracks(body, assertTranscribeSegmentBody);
       return transcribeSegmentWithModel(request, { audioTracks });
     })
   );
 
   app.post("/api/broker/redistribute-text", ({ body, set }) =>
-    respond(set, async () => {
+    respond(set, draftingErrorStatus, async () => {
       const { request } = await parseRequestWithAudioTracks(body, assertRedistributeTextBody);
       return reviewRedistributionsWithModel(request);
     })
