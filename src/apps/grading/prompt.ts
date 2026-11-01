@@ -38,5 +38,5 @@ export function buildPrompts(promptPacket: PromptPacket) {
     JSON.stringify({ editFootprint: promptPacket.editFootprint, ownershipSummary: promptPacket.ownershipSummary, scoreCaps: promptPacket.scoreCaps, categoryEvidence: promptPacket.categoryEvidence }, null, 2),
     REVIEW_DATA_BOUNDARY
   ].join('\n');
-  return { systemPrompt, userPrompt, preview: 'СИСТЕМНЫЕ ИНСТРУКЦИИ:\n' + systemPrompt + '\n\nДАННЫЕ ПРОВЕРКИ:\n' + userPrompt };
+  return { systemPrompt, userPrompt };
 }

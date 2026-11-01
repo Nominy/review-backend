@@ -82,15 +82,9 @@ export function buildPrompts(
 ): {
   systemPrompt: string;
   userPrompt: string;
-  preview: string;
 } {
-  const changes = extractChanges(promptPacket);
-  const systemPrompt = buildSystemPrompt();
-  const userPrompt = buildUserPrompt(changes, templateCatalog);
-
   return {
-    systemPrompt,
-    userPrompt,
-    preview: `СИСТЕМНЫЕ ИНСТРУКЦИИ:\n${systemPrompt}\n\nДАННЫЕ ПРОВЕРКИ:\n${userPrompt}`,
+    systemPrompt: buildSystemPrompt(),
+    userPrompt: buildUserPrompt(extractChanges(promptPacket), templateCatalog)
   };
 }

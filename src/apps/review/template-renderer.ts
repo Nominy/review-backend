@@ -1,5 +1,5 @@
-import { CATEGORIES } from "./rules";
-import { createCategoryRecord, sortTemplates, type LoadedTemplateRegistry } from "./template-registry";
+import { CATEGORIES, createCategoryRecord } from "./rules";
+import { sortTemplates, type LoadedTemplateRegistry } from "./template-registry";
 import type { FeedbackItem, ReviewTemplate } from "./types";
 
 const MAX_NOTE_LENGTH = 500;

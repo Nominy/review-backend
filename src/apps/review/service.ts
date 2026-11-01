@@ -7,7 +7,7 @@ import { runDeterministicRules } from "./deterministic-rules";
 import { config } from "../../config";
 import { logReviewTextPair } from "./review-pair-logger";
 import { logReviewAnalytics } from "./analytics-logger";
-import { createCategoryRecord, getTemplateRegistry, type LoadedTemplateRegistry } from "./template-registry";
+import { getTemplateRegistry, type LoadedTemplateRegistry } from "./template-registry";
 import {
   createReviewSession as createStoredReviewSession,
   getReviewSession,
@@ -18,7 +18,7 @@ import { persistApprovedTemplateSuggestion } from "./template-admin";
 import { clipNote, renderFeedbackFromTemplateMatches, renderTemplateOpinionText } from "./template-renderer";
 import { extractChanges } from "./change-extractor";
 import { generateTemplateSuggestions } from "./template-suggestion-engine";
-import { CATEGORIES } from "./rules";
+import { CATEGORIES, createCategoryRecord } from "./rules";
 import { BACKEND_VERSION } from "../../version";
 import type {
   AnalyticsEventType,
@@ -55,8 +55,7 @@ export function buildPreparedPayload(input: ReviewInput): PreparedPayload {
     input.babelDiff
   );
   const prompts = buildPrompts(computed.promptPacket, getTemplateRegistry().promptCatalog);
-  prompts.systemPrompt = composeReviewSystemPrompt(effectivePrompt('classifier', prompts.systemPrompt));
-  prompts.preview = `SYSTEM:\n${prompts.systemPrompt}\n\nUSER:\n${prompts.userPrompt}`;
+  const systemPrompt = composeReviewSystemPrompt(effectivePrompt('classifier', prompts.systemPrompt));
 
   return {
     preparedAt: new Date().toISOString(),
@@ -65,7 +64,11 @@ export function buildPreparedPayload(input: ReviewInput): PreparedPayload {
     promptPacket: computed.promptPacket,
     metricsVersion: computed.metricsVersion,
     promptVersion: computed.promptPacket.session.promptVersion,
-    prompts
+    prompts: {
+      systemPrompt,
+      userPrompt: prompts.userPrompt,
+      preview: `SYSTEM:\n${systemPrompt}\n\nUSER:\n${prompts.userPrompt}`
+    }
   };
 }
 

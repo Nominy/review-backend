@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CATEGORIES } from "./rules";
+import { CATEGORIES, createCategoryRecord } from "./rules";
 import { isObject } from "../../shared/http";
 import type {
   CategoryName,
@@ -32,10 +32,6 @@ const templateDirectory = () => process.env.TEMPLATE_REGISTRY_DIR || TEMPLATE_DI
 const DEFAULT_TEMPLATE_DIR = fileURLToPath(new URL("./default-templates/", import.meta.url));
 
 let cachedRegistry: LoadedTemplateRegistry | null = null;
-
-export function createCategoryRecord<T>(factory: (category: CategoryName) => T): Record<CategoryName, T> {
-  return Object.fromEntries(CATEGORIES.map((category) => [category, factory(category)])) as Record<CategoryName, T>;
-}
 
 function assertCategory(value: unknown, context: string): CategoryName {
   if (typeof value !== "string" || !CATEGORIES.includes(value as CategoryName)) {

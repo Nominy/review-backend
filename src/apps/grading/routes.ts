@@ -1,6 +1,6 @@
 import { requestApiKey, requestModel } from "../../shared/review-key";
 import type { AnyElysia } from 'elysia';
-import { getErrorStatus, isObject } from '../../shared/http';
+import { getErrorMessage, getErrorStatus, isObject } from '../../shared/http';
 import { generateGrades, type GradingInput } from './service';
 import { writeStructuredLog } from "../../shared/structured-logger";
 
@@ -41,12 +41,12 @@ export function validateGradingInput(body: unknown): asserts body is GradingInpu
 export function registerGradingRoutes(app: AnyElysia): void {
   app.post('/api/review/grade', async ({ body, headers, set }) => {
     try { validateGradingInput(body); }
-    catch (error) { set.status = 400; return { error: error instanceof Error ? error.message : String(error) }; }
+    catch (error) { set.status = 400; return { error: getErrorMessage(error) }; }
     try {
       const result = await generateGrades(body, undefined, undefined, requestApiKey(headers), requestModel(headers));
       writeStructuredLog({ logType: 'review_analytics', loggedAt: result.generatedAt, eventType: 'review_graded', reviewActionId: body.reviewActionId, original: body.original, current: body.current, aiReview: result });
       return result;
     }
-    catch (error) { set.status = getErrorStatus(error, 502); return { error: error instanceof Error ? error.message : String(error) }; }
+    catch (error) { set.status = getErrorStatus(error, 502); return { error: getErrorMessage(error) }; }
   });
 }

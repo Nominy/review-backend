@@ -3,7 +3,7 @@ import { getLabTask } from './lab-pins';
 import { readPromptSettings } from "../../shared/prompt-settings";
 import { buildSystemPrompt, buildPrompts } from './prompt';
 import { computeReviewMetrics } from './metrics';
-import { computeReviewMetrics as gradingMetrics } from "../grading/metrics";
+import { buildGradingPacket } from "../grading/metrics";
 import { buildPrompts as gradingPrompts } from "../grading/prompt";
 import { generateGrades } from "../grading/service";
 import { validateGradingInput } from "../grading/routes";
@@ -18,7 +18,7 @@ import { badRequest } from "../../shared/http";
 export function labPromptSettings() {
   const empty: NormalizedState = { actionId: '', actionLevel: 1, actionDecision: '', annotations: [], recordings: [], lintErrors: [], capturedAt: '' };
   return { ...readPromptSettings(), model: config.reviewDecisionModel, defaults: {
-    classifier: buildSystemPrompt(), grader: gradingPrompts(gradingMetrics(empty, empty, '').promptPacket).systemPrompt
+    classifier: buildSystemPrompt(), grader: gradingPrompts(buildGradingPacket(empty, empty, '')).systemPrompt
   } };
 }
 
@@ -31,7 +31,7 @@ export async function replayLabTask(body: unknown, apiKey = '', model = config.r
   const task = await getLabTask(input.historyId);
   if (input.kind === 'grader') {
     validateGradingInput(task);
-    const prompts = gradingPrompts(gradingMetrics(task.original, task.current, task.reviewActionId).promptPacket);
+    const prompts = gradingPrompts(buildGradingPacket(task.original, task.current, task.reviewActionId));
     if (input.previewOnly) return { prompts: { ...prompts, systemPrompt: composeReviewSystemPrompt(input.systemPrompt) }, model };
     return generateGrades(task, undefined, input.systemPrompt, apiKey, model);
   }
