@@ -1,13 +1,12 @@
-import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { readJsonFileSync, writeFileAtomicSync } from "../../shared/file-store";
 import { config } from "../../config";
 import { getReviewHistoryDetail, listReviewHistory, type ReviewHistoryDetail } from './history';
 
 type Pin = { pinnedAt: string; task: ReviewHistoryDetail };
 const path = () => resolve(process.env.LAB_PINS_PATH || 'data/prompt-lab/pinned-tasks.json');
 function readLabPins(): Pin[] {
-  return existsSync(path()) ? JSON.parse(readFileSync(path(), 'utf8')) : [];
+  return readJsonFileSync(path(), []) as Pin[];
 }
 export async function getLabTask(historyId: string): Promise<ReviewHistoryDetail> {
   if (!historyId.startsWith('pinned:')) return getReviewHistoryDetail({ logPath: config.analyticsLogPath, historyId });
@@ -23,11 +22,7 @@ export async function setLabTaskPin(input: { pinned: boolean; historyId?: string
   const pins = readLabPins();
   if (task && !pins.some(pin => pin.task.reviewActionId === id)) pins.unshift({ pinnedAt: new Date().toISOString(), task: { ...task, historyId: `pinned:${id}` } });
   const next = input.pinned ? pins : pins.filter(pin => pin.task.reviewActionId !== id);
-  const target = path();
-  mkdirSync(dirname(target), { recursive: true });
-  const temporary = `${target}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, JSON.stringify(next));
-  renameSync(temporary, target);
+  writeFileAtomicSync(path(), JSON.stringify(next));
   return { ok: true, pinned: input.pinned, reviewActionId: id };
 }
 export async function listLabTasks() {

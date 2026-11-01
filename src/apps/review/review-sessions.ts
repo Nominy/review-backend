@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { isObject } from "../../shared/http";
-import { createWriteLock, isMissingFileError } from "../../shared/file-store";
+import { createWriteLock, readJsonFile, writeJsonFile } from "../../shared/file-store";
 import type {
   BabelDiffPayload,
   ChangeEvidence,
@@ -221,12 +220,6 @@ function parseSession(value: unknown): ReviewSessionRecord {
   };
 }
 
-async function writeSession(directory: string, session: ReviewSessionRecord): Promise<void> {
-  const filePath = sessionPath(directory, session.sessionId);
-  await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, `${JSON.stringify(session, null, 2)}\n`, "utf8");
-}
-
 export async function createReviewSession(
   directory: string,
   input: CreateSessionInput
@@ -254,7 +247,7 @@ export async function createReviewSession(
       proposals: []
     };
 
-    await writeSession(directory, session);
+    await writeJsonFile(sessionPath(directory, session.sessionId), session);
     return session;
   });
 }
@@ -263,15 +256,8 @@ export async function getReviewSession(
   directory: string,
   sessionId: string
 ): Promise<ReviewSessionRecord | null> {
-  try {
-    const raw = await readFile(sessionPath(directory, sessionId), "utf8");
-    return parseSession(JSON.parse(raw) as unknown);
-  } catch (error) {
-    if (isMissingFileError(error)) {
-      return null;
-    }
-    throw error;
-  }
+  const stored = await readJsonFile(sessionPath(directory, sessionId), undefined);
+  return stored === undefined ? null : parseSession(stored);
 }
 
 export async function updateReviewSession(
@@ -287,7 +273,7 @@ export async function updateReviewSession(
 
     const next = updater(session);
     next.updatedAt = new Date().toISOString();
-    await writeSession(directory, next);
+    await writeJsonFile(sessionPath(directory, next.sessionId), next);
     return next;
   });
 }

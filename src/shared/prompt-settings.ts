@@ -1,12 +1,12 @@
-import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { readJsonFileSync, writeFileAtomicSync } from './file-store';
 
 export type PromptSettings = { classifier: string | null; grader: string | null };
 const empty: PromptSettings = { classifier: null, grader: null };
 const promptSettingsPath = () => resolve(process.env.PROMPT_SETTINGS_PATH || 'data/prompt-lab/prompts.json');
 export function readPromptSettings(path = promptSettingsPath()) {
-  const settings: PromptSettings = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { ...empty };
+  const settings = readJsonFileSync(path, { ...empty });
   validatePromptSettings(settings);
   return { settings, revision: createHash('sha256').update(JSON.stringify(settings)).digest('hex') };
 }
@@ -20,10 +20,7 @@ export function validatePromptSettings(value: unknown): asserts value is PromptS
 export function savePromptSettings(settings: PromptSettings, revision: string, path = promptSettingsPath()) {
   validatePromptSettings(settings);
   if (readPromptSettings(path).revision !== revision) throw Object.assign(new Error('Prompts changed in another session. Reload before saving.'), { statusCode: 409 });
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, JSON.stringify({ classifier: settings.classifier, grader: settings.grader }, null, 2));
-  renameSync(temporary, path);
+  writeFileAtomicSync(path, JSON.stringify({ classifier: settings.classifier, grader: settings.grader }, null, 2));
   return readPromptSettings(path);
 }
 export function effectivePrompt(kind: keyof PromptSettings, fallback: string) {

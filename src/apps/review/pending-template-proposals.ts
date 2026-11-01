@@ -1,7 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { isObject } from "../../shared/http";
-import { createWriteLock, isMissingFileError } from "../../shared/file-store";
+import { createWriteLock, readJsonFile, writeJsonFile } from "../../shared/file-store";
 import type {
   CategoryName,
   PendingTemplateProposalQueueItem,
@@ -76,32 +75,11 @@ function parseQueueItem(value: unknown): PendingTemplateProposalQueueItem {
   };
 }
 
-async function readQueue(filePath: string): Promise<PendingTemplateProposalQueueItem[]> {
-  try {
-    const raw = await readFile(resolve(filePath), "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.map(parseQueueItem);
-  } catch (error) {
-    if (isMissingFileError(error)) {
-      return [];
-    }
-    throw error;
-  }
-}
-
-async function writeQueueFile(filePath: string, items: PendingTemplateProposalQueueItem[]): Promise<void> {
-  const resolved = resolve(filePath);
-  await mkdir(dirname(resolved), { recursive: true });
-  await writeFile(resolved, `${JSON.stringify(items, null, 2)}\n`, "utf8");
-}
-
 export async function listPendingTemplateProposals(
   filePath: string
 ): Promise<PendingTemplateProposalQueueItem[]> {
-  return readQueue(filePath);
+  const parsed = await readJsonFile(resolve(filePath), []);
+  return Array.isArray(parsed) ? parsed.map(parseQueueItem) : [];
 }
 
 export async function appendPendingTemplateProposal(
@@ -109,14 +87,14 @@ export async function appendPendingTemplateProposal(
   item: PendingTemplateProposalQueueItem
 ): Promise<void> {
   await withWriteLock(async () => {
-    const items = await readQueue(filePath);
+    const items = await listPendingTemplateProposals(filePath);
     const existingIndex = items.findIndex((entry) => entry.queueId === item.queueId);
     if (existingIndex >= 0) {
       items[existingIndex] = item;
     } else {
       items.unshift(item);
     }
-    await writeQueueFile(filePath, items);
+    await writeJsonFile(resolve(filePath), items);
   });
 }
 
@@ -130,14 +108,14 @@ export async function removePendingTemplateProposals(
   }
 
   return withWriteLock(async () => {
-    const items = await readQueue(filePath);
+    const items = await listPendingTemplateProposals(filePath);
     const queueIdSet = new Set(normalizedIds);
     const keptItems = items.filter((entry) => !queueIdSet.has(entry.queueId));
     if (keptItems.length === items.length) {
       return [];
     }
 
-    await writeQueueFile(filePath, keptItems);
+    await writeJsonFile(resolve(filePath), keptItems);
     return items
       .map((entry) => entry.queueId)
       .filter((queueId) => queueIdSet.has(queueId));
