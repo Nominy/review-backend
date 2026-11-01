@@ -147,13 +147,28 @@ async function readClip(track: AudioCueAudioTrackInput, range: AudioSliceRange, 
   };
 }
 
+/**
+ * Runs ffmpeg, failing with its stderr only: execFile's own message repeats the whole command line, whose
+ * filter graph and output paths grow with the row count, and every affected row reports the message.
+ */
+async function runFfmpeg(args: string[]): Promise<void> {
+  try {
+    await execFileAsync("ffmpeg", args);
+  } catch (error) {
+    const fields = error !== null && typeof error === "object" ? error : {};
+    const stderr = "stderr" in fields ? String(fields.stderr ?? "").trim() : "";
+    const code = "code" in fields ? String(fields.code) : "unknown error";
+    throw new Error(`ffmpeg failed: ${stderr.slice(0, 500) || code}`);
+  }
+}
+
 export async function sliceAudioTrackForRow({ track, row }: SliceAudioArgs): Promise<AudioCueClipInput> {
   const { inputPath, outputPath } = buildAudioCueTempPaths(randomUUID(), track.fileName);
   const range = getAudioSliceRange(row);
 
   try {
     await writeFile(inputPath, Buffer.from(track.bytes));
-    await execFileAsync("ffmpeg", [
+    await runFfmpeg([
       "-hide_banner",
       "-loglevel",
       "error",
@@ -212,7 +227,7 @@ async function sliceAudioTrackForRows(
     if (!plan.slices.length) {
       return [];
     }
-    await execFileAsync("ffmpeg", buildAudioCueBatchFfmpegArgs(inputPath, plan.slices));
+    await runFfmpeg(buildAudioCueBatchFfmpegArgs(inputPath, plan.slices));
     return await Promise.all(
       plan.slices.map(async ({ row, outputPath, range }) => ({ rowId: row.rowId, clip: await readClip(track, range, outputPath) }))
     );

@@ -3,7 +3,8 @@ import {
   buildAudioCueBatchFfmpegArgs,
   buildAudioCueBatchPlan,
   buildAudioCueTempPaths,
-  selectAudioTracksForRow
+  selectAudioTracksForRow,
+  sliceAudioTracksForRows
 } from "./audio-cues";
 import type { AudioCueAudioTrackInput, DraftingTranscriptRowInput } from "./types";
 
@@ -107,4 +108,26 @@ describe("audio cue slicing", () => {
 
     expect(selectAudioTracksForRow(tracks, { ...baseRow, speakerKey: "Zoé" }).map((track) => track.trackId)).toEqual(["t1"]);
   });
+
+  test("reports a failed ffmpeg batch without repeating its row-sized command line on every row", async () => {
+    const track: AudioCueAudioTrackInput = {
+      trackId: "t1",
+      speakerKey: "speaker-1",
+      fileName: "speaker-1.wav",
+      mimeType: "audio/wav",
+      bytes: new TextEncoder().encode("not audio")
+    };
+    const rows = Array.from({ length: 100 }, (_, index) => ({ ...baseRow, rowId: `r${index}`, startSeconds: index * 2, endSeconds: index * 2 + 1 }));
+
+    const { clipsByRowId, errorsByRowId } = await sliceAudioTracksForRows({ tasks: rows.map((row) => ({ track, row })) });
+
+    expect(clipsByRowId.size).toBe(0);
+    expect(errorsByRowId.size).toBe(rows.length);
+    for (const [, errors] of errorsByRowId) {
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toStartWith("ffmpeg failed: ");
+      expect(errors[0]!.length).toBeLessThan(600);
+      expect(errors[0]).not.toContain("atrim");
+    }
+  }, 30_000);
 });
