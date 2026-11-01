@@ -542,6 +542,45 @@ describe("createApp", () => {
     }
   });
 
+  it("rejects a decision on an unknown template suggestion without rewriting the session", async () => {
+    const logged = spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(join(tmpdir(), "review-session-decision-"));
+    const previous = { sessionsDir: config.reviewSessionsDir, testMode: config.openRouterTestMode, templates: process.env.TEMPLATE_REGISTRY_DIR };
+    config.reviewSessionsDir = join(directory, "sessions");
+    config.openRouterTestMode = true;
+    process.env.TEMPLATE_REGISTRY_DIR = join(directory, "templates");
+    resetTemplateRegistryCache();
+    const state = (actionId: string, actionLevel: number) => ({
+      actionId, actionLevel, actionDecision: "", annotations: [], recordings: [], lintErrors: [], capturedAt: ""
+    });
+    try {
+      const app = createApp();
+      const post = (path: string, body: unknown) => app.handle(new Request(`http://localhost/api/review/sessions${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-OpenRouter-Key": "sk-or-unit" },
+        body: JSON.stringify(body)
+      }));
+      const created = await (await post("", { reviewActionId: "action-2", original: state("action-1", 1), current: state("action-2", 2) })).json();
+      const file = join(config.reviewSessionsDir, `${created.sessionId}.json`);
+      // Pin an old timestamp so any rewrite (which stamps updatedAt) is visible without waiting.
+      const before = JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), updatedAt: "2000-01-01T00:00:00.000Z" });
+      writeFileSync(file, before);
+
+      const response = await post(`/${created.sessionId}/template-suggestions/missing/decision`, { decision: "approved" });
+      expect(response.status).toBe(404);
+      expect((await response.json()).error).toBe("Template suggestion not found.");
+      expect(readFileSync(file, "utf8")).toBe(before);
+    } finally {
+      logged.mockRestore();
+      config.reviewSessionsDir = previous.sessionsDir;
+      config.openRouterTestMode = previous.testMode;
+      if (previous.templates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
+      else process.env.TEMPLATE_REGISTRY_DIR = previous.templates;
+      resetTemplateRegistryCache();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("caps JSON bodies outside drafting so oversized payloads never reach the analytics log", async () => {
     const logged = spyOn(console, "log").mockImplementation(() => {});
     const directory = mkdtempSync(join(tmpdir(), "review-body-limit-"));

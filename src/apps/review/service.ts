@@ -7,7 +7,7 @@ import { runDeterministicRules } from "./deterministic-rules";
 import { config } from "../../config";
 import { logReviewTextPair } from "./review-pair-logger";
 import { logReviewAnalytics } from "./analytics-logger";
-import { getTemplateRegistry } from "./template-registry";
+import { getTemplateRegistry, type LoadedTemplateRegistry } from "./template-registry";
 import {
   createReviewSession as createStoredReviewSession,
   getReviewSession,
@@ -30,7 +30,6 @@ import type {
   NormalizedState,
   PendingTemplateProposalQueueItem,
   PreparedPayload,
-  ReviewTemplate,
   ReviewClassification,
   ReviewSessionCard,
   ReviewSessionRecord,
@@ -38,20 +37,24 @@ import type {
   TemplateSuggestionProposal
 } from "./types";
 
-function buildPreparedPayload(input: {
+type ReviewInput = {
   reviewActionId: string;
   original: NormalizedState;
   current: NormalizedState;
   babelDiff?: BabelDiffPayload | null;
-}): PreparedPayload {
+};
+
+const NO_ISSUE_OPINION = "No system issue selected.";
+const NO_ISSUE_RATIONALE = "No system issue selected for this change yet.";
+
+export function buildPreparedPayload(input: ReviewInput): PreparedPayload {
   const computed = computeReviewMetrics(
     input.original,
     input.current,
     input.reviewActionId,
     input.babelDiff
   );
-  const registry = getTemplateRegistry();
-  const prompts = buildPrompts(computed.promptPacket, registry.promptCatalog);
+  const prompts = buildPrompts(computed.promptPacket, getTemplateRegistry().promptCatalog);
   prompts.systemPrompt = composeReviewSystemPrompt(effectivePrompt('classifier', prompts.systemPrompt));
   prompts.preview = `SYSTEM:\n${prompts.systemPrompt}\n\nUSER:\n${prompts.userPrompt}`;
 
@@ -66,16 +69,19 @@ function buildPreparedPayload(input: {
   };
 }
 
-async function safeLogAnalytics(input: Parameters<typeof logReviewAnalytics>[0]): Promise<void> {
+/** Logging must never fail a review request; failures are reported and swallowed. */
+async function bestEffort(what: string, write: () => Promise<void>): Promise<void> {
   try {
-    await logReviewAnalytics(input);
+    await write();
   } catch (error) {
     console.error(
-      `[babel-review-backend] failed to write analytics log: ${
-        error instanceof Error ? error.message : String(error)
-      }`
+      `[babel-review-backend] failed to write ${what}: ${error instanceof Error ? error.message : String(error)}`
     );
   }
+}
+
+function safeLogAnalytics(input: Parameters<typeof logReviewAnalytics>[0]): Promise<void> {
+  return bestEffort("analytics log", () => logReviewAnalytics(input));
 }
 
 /** Logs an interactive-session step with the session's snapshots; metadata always leads with the session ID. */
@@ -97,6 +103,14 @@ function logSessionEvent(
   });
 }
 
+async function requireSession(sessionId: string): Promise<ReviewSessionRecord> {
+  const session = await getReviewSession(config.reviewSessionsDir, sessionId);
+  if (!session) {
+    throw new Error("Review session not found.");
+  }
+  return session;
+}
+
 /** Replaces one card and recomputes the session's derived feedback; unknown cards are a 404. */
 function updateSessionCard(
   sessionId: string,
@@ -112,8 +126,20 @@ function updateSessionCard(
   });
 }
 
+function sessionAiReview(session: ReviewSessionRecord): CreateReviewSessionResponse["aiReview"] {
+  return {
+    feedback: session.categoryFeedback,
+    rawContent: "",
+    model: config.openRouterTestMode ? "session-store" : config.reviewDecisionModel,
+    latencyMs: 0,
+    receivedAt: session.updatedAt,
+    matchedTemplateIds: session.matchedTemplateIds,
+    classifications: session.classifications,
+    templateRegistryVersion: getTemplateRegistry().registryVersion
+  };
+}
+
 function toSessionResponse(session: ReviewSessionRecord): CreateReviewSessionResponse {
-  const registry = getTemplateRegistry();
   return {
     sessionId: session.sessionId,
     reviewActionId: session.reviewActionId,
@@ -125,140 +151,63 @@ function toSessionResponse(session: ReviewSessionRecord): CreateReviewSessionRes
     comments: session.comments,
     suggestions: session.proposals,
     proposals: session.proposals,
-    aiReview: {
-      feedback: session.categoryFeedback,
-      rawContent: "",
-      model: config.openRouterTestMode ? "session-store" : config.reviewDecisionModel,
-      latencyMs: 0,
-      receivedAt: session.updatedAt,
-      matchedTemplateIds: session.matchedTemplateIds,
-      classifications: session.classifications,
-      templateRegistryVersion: registry.registryVersion
-    }
+    aiReview: sessionAiReview(session)
   };
 }
 
-function buildCardRationale(card: {
-  templateTitle: string | null;
-  templateDescription: string | null;
-  matchedTemplateId: string | null;
-}): string {
+function buildCardRationale(card: Pick<ReviewSessionCard, "matchedTemplateId" | "templateTitle" | "templateDescription">): string {
   if (!card.matchedTemplateId) {
-    return "No system issue selected for this change yet.";
+    return NO_ISSUE_RATIONALE;
   }
-
   if (card.templateTitle && card.templateDescription) {
     return `${card.templateTitle}: ${card.templateDescription}`;
   }
-  if (card.templateTitle) {
-    return card.templateTitle;
-  }
-  if (card.templateDescription) {
-    return card.templateDescription;
-  }
-  return `Matched template ${card.matchedTemplateId}.`;
+  return card.templateTitle || card.templateDescription || `Matched template ${card.matchedTemplateId}.`;
 }
 
-function buildSyntheticTemplateId(proposal: TemplateSuggestionProposal): string {
-  const targetTemplateId = String(proposal.targetTemplateId || "").trim();
-  return targetTemplateId || `local.${proposal.proposalId}`;
+/** Points a card at a reviewer-chosen template (a registry template or a session-local proposal). */
+function matchCardManually(
+  card: ReviewSessionCard,
+  match: { category: CategoryName; templateId: string; title: string; description: string; opinionText: string }
+): ReviewSessionCard {
+  const next: ReviewSessionCard = {
+    ...card,
+    categories: [match.category],
+    matchedTemplateId: match.templateId,
+    templateTitle: match.title,
+    templateDescription: match.description,
+    matchSource: "manual",
+    opinionText: match.opinionText
+  };
+  return { ...next, rationale: buildCardRationale(next) };
 }
 
-function buildOpinionTextFromProposal(proposal: TemplateSuggestionProposal, fallback = ""): string {
-  const reportTexts = Array.isArray(proposal.reportTexts)
-    ? proposal.reportTexts.map((item) => String(item || "").trim()).filter(Boolean)
-    : [];
-  return clipNote(reportTexts[0] || fallback || "No system issue selected.");
-}
-
-function buildClassificationsFromCards(cards: ReviewSessionCard[]): ReviewClassification[] {
-  return cards
-    .filter(
-      (card): card is ReviewSessionCard & { matchedTemplateId: string } =>
-        typeof card.matchedTemplateId === "string" &&
-        !!card.matchedTemplateId &&
-        !card.matchedTemplateId.startsWith("local.")
-    )
-    .map((card) => ({
-      change: card.changeIndex,
-      templateId: card.matchedTemplateId
-    }))
-    .sort((left, right) => left.change - right.change);
+function clearTemplateMatchFromCard(card: ReviewSessionCard): ReviewSessionCard {
+  return {
+    ...card,
+    matchedTemplateId: null,
+    templateTitle: null,
+    templateDescription: null,
+    matchSource: card.matchSource === "manual" || card.matchSource === "model" ? "manual_cleared" : "unmatched",
+    opinionText: NO_ISSUE_OPINION,
+    rationale: NO_ISSUE_RATIONALE
+  };
 }
 
 function recalculateSessionDerivedState(
   session: ReviewSessionRecord,
   cards: ReviewSessionCard[]
 ): ReviewSessionRecord {
-  const { feedback, matchedTemplateIds } = buildCategoryFeedbackFromCards(cards);
-  return {
-    ...session,
-    cards,
-    categoryFeedback: feedback,
-    matchedTemplateIds,
-    classifications: buildClassificationsFromCards(cards)
-  };
-}
-
-function applyTemplateMatchToCard(input: {
-  card: ReviewSessionCard;
-  reviewActionId: string;
-  template: ReviewTemplate;
-}): ReviewSessionCard {
-  const nextCard: ReviewSessionCard = {
-    ...input.card,
-    categories: [input.template.category],
-    matchedTemplateId: input.template.id,
-    templateTitle: input.template.title,
-    templateDescription: input.template.description,
-    matchSource: "manual",
-    opinionText: renderTemplateOpinionText(input.template, input.reviewActionId),
-    rationale: ""
-  };
-  nextCard.rationale = buildCardRationale(nextCard);
-  return nextCard;
-}
-
-function clearTemplateMatchFromCard(card: ReviewSessionCard): ReviewSessionCard {
-  const nextSource =
-    card.matchSource === "manual" || card.matchSource === "model"
-      ? "manual_cleared"
-      : "unmatched";
-
-  return {
-    ...card,
-    matchedTemplateId: null,
-    templateTitle: null,
-    templateDescription: null,
-    matchSource: nextSource,
-    opinionText: "No system issue selected.",
-    rationale: "No system issue selected for this change yet."
-  };
-}
-
-function buildCategoryFeedbackFromCards(cards: ReviewSessionCard[]): {
-  feedback: CreateReviewSessionResponse["categoryFeedback"];
-  matchedTemplateIds: string[];
-} {
   const registry = getTemplateRegistry();
-  const matchedTemplateIds: string[] = [];
-  const seenTemplateIds = new Set<string>();
-  const notesByCategory = CATEGORIES.reduce((acc, category) => {
-    acc[category] = [];
-    return acc;
-  }, {} as Record<CategoryName, string[]>);
-
+  const notesByCategory = Object.fromEntries(CATEGORIES.map((category) => [category, [] as string[]])) as Record<
+    CategoryName,
+    string[]
+  >;
   for (const card of cards) {
-    if (card.matchedTemplateId && !seenTemplateIds.has(card.matchedTemplateId)) {
-      seenTemplateIds.add(card.matchedTemplateId);
-      matchedTemplateIds.push(card.matchedTemplateId);
-    }
-
     const note = String(card.opinionText || "").trim();
     if (!card.matchedTemplateId || !note) {
       continue;
     }
-
     for (const category of card.categories) {
       const bucket = notesByCategory[category];
       if (!bucket.includes(note)) {
@@ -267,18 +216,24 @@ function buildCategoryFeedbackFromCards(cards: ReviewSessionCard[]): {
     }
   }
 
+  const matched = cards.filter(
+    (card): card is ReviewSessionCard & { matchedTemplateId: string } => !!card.matchedTemplateId
+  );
   return {
-    feedback: CATEGORIES.map((category) => {
-      const note = notesByCategory[category].length
+    ...session,
+    cards,
+    categoryFeedback: CATEGORIES.map((category) => ({
+      category,
+      score: 1,
+      note: notesByCategory[category].length
         ? clipNote(notesByCategory[category].join(" "))
-        : registry.defaultTextByCategory[category];
-      return {
-        category,
-        score: 1,
-        note
-      };
-    }),
-    matchedTemplateIds
+        : registry.defaultTextByCategory[category]
+    })),
+    matchedTemplateIds: [...new Set(matched.map((card) => card.matchedTemplateId))],
+    classifications: matched
+      .filter((card) => !card.matchedTemplateId.startsWith("local."))
+      .map((card) => ({ change: card.changeIndex, templateId: card.matchedTemplateId }))
+      .sort((left, right) => left.change - right.change)
   };
 }
 
@@ -288,39 +243,29 @@ function applyApprovedProposalToSession(
 ): ReviewSessionRecord {
   const proposalCardIds = new Set(proposal.sourceCardIds || []);
   const targetTemplateId = String(proposal.targetTemplateId || "").trim();
-  const replacementTemplateId = buildSyntheticTemplateId(proposal);
+  const firstReportText = Array.isArray(proposal.reportTexts)
+    ? proposal.reportTexts.map((item) => String(item || "").trim()).find(Boolean)
+    : undefined;
 
   const cards = session.cards.map((card) => {
     const affectsSourceCard = proposalCardIds.has(card.id);
-    const affectsMatchedTemplate = !!targetTemplateId && card.matchedTemplateId === targetTemplateId;
-    const shouldPatch =
-      proposal.operation === "create_template"
-        ? affectsSourceCard
-        : affectsSourceCard || affectsMatchedTemplate;
-
-    if (!shouldPatch) {
+    const affectsMatchedTemplate =
+      proposal.operation !== "create_template" && !!targetTemplateId && card.matchedTemplateId === targetTemplateId;
+    if (!affectsSourceCard && !affectsMatchedTemplate) {
       return card;
     }
 
     if (proposal.operation === "disable_template") {
-      return clearTemplateMatchFromCard({
-        ...card,
-        categories: [proposal.category]
-      });
+      return clearTemplateMatchFromCard({ ...card, categories: [proposal.category] });
     }
 
-    const nextCard: ReviewSessionCard = {
-      ...card,
-      categories: [proposal.category],
-      matchedTemplateId: replacementTemplateId,
-      templateTitle: proposal.title,
-      templateDescription: proposal.description,
-      matchSource: "manual",
-      opinionText: buildOpinionTextFromProposal(proposal, card.opinionText || proposal.description || ""),
-      rationale: ""
-    };
-    nextCard.rationale = buildCardRationale(nextCard);
-    return nextCard;
+    return matchCardManually(card, {
+      category: proposal.category,
+      templateId: targetTemplateId || `local.${proposal.proposalId}`,
+      title: proposal.title,
+      description: proposal.description,
+      opinionText: clipNote(firstReportText || card.opinionText || proposal.description || NO_ISSUE_OPINION)
+    });
   });
 
   return recalculateSessionDerivedState(session, cards);
@@ -330,8 +275,8 @@ function buildSessionCards(input: {
   reviewActionId: string;
   changes: CreateReviewSessionResponse["changes"];
   classifications: ReviewClassification[];
+  registry: LoadedTemplateRegistry;
 }): ReviewSessionCard[] {
-  const registry = getTemplateRegistry();
   const byChange = new Map<number, ReviewClassification>();
   for (const classification of input.classifications) {
     if (!byChange.has(classification.change)) {
@@ -340,12 +285,14 @@ function buildSessionCards(input: {
   }
 
   return input.changes.map((change) => {
-    const match = byChange.get(change.index) || null;
-    const template = match ? registry.templatesById.get(match.templateId) || null : null;
-    const opinionText = template
-      ? renderTemplateOpinionText(template, input.reviewActionId)
-      : "No system issue selected.";
-    const card: ReviewSessionCard = {
+    const match = byChange.get(change.index);
+    const template = match ? input.registry.templatesById.get(match.templateId) : undefined;
+    const matched = {
+      matchedTemplateId: template?.id || null,
+      templateTitle: template?.title || null,
+      templateDescription: template?.description || null
+    };
+    return {
       id: `change-${change.index}`,
       changeIndex: change.index,
       type: change.type,
@@ -353,151 +300,77 @@ function buildSessionCards(input: {
       evidence: change.evidence,
       ...(change.evidenceDetail ? { evidenceDetail: change.evidenceDetail } : {}),
       categories: template ? [template.category] : change.categories,
-      matchedTemplateId: template?.id || null,
-      templateTitle: template?.title || null,
-      templateDescription: template?.description || null,
-      initialMatchedTemplateId: template?.id || null,
-      initialTemplateTitle: template?.title || null,
-      initialTemplateDescription: template?.description || null,
+      ...matched,
+      initialMatchedTemplateId: matched.matchedTemplateId,
+      initialTemplateTitle: matched.templateTitle,
+      initialTemplateDescription: matched.templateDescription,
       matchSource: template ? "model" : "unmatched",
-      opinionText,
-      rationale: ""
+      opinionText: template ? renderTemplateOpinionText(template, input.reviewActionId) : NO_ISSUE_OPINION,
+      rationale: buildCardRationale(matched)
     };
-    card.rationale = buildCardRationale(card);
-    return card;
   });
 }
 
-function buildLlmResult(input: {
-  reviewActionId: string;
-  prepared: PreparedPayload;
-  rawContent: string;
-  model: string;
-  latencyMs: number;
-  receivedAt: string;
-  matchedTemplateIds: string[];
-  classifications: ReviewClassification[];
-}): GenerateResponse {
-  const registry = getTemplateRegistry();
-  const rendered = renderFeedbackFromTemplateMatches(
-    input.reviewActionId,
-    input.matchedTemplateIds,
-    registry
-  );
-
-  return {
-    prepared: input.prepared,
-    llm: {
-      feedback: rendered.feedback,
-      rawContent: input.rawContent,
-      model: input.model,
-      latencyMs: input.latencyMs,
-      receivedAt: input.receivedAt,
-      matchedTemplateIds: rendered.matchedTemplateIds,
-      classifications: input.classifications,
-      templateRegistryVersion: registry.registryVersion
-    }
-  };
-}
-
-async function computeReviewOutcome(input: {
-  reviewActionId: string;
-  original: NormalizedState;
-  current: NormalizedState;
-  babelDiff?: BabelDiffPayload | null;
-}, apiKey: string, requestedModel: string): Promise<{
+async function computeReviewOutcome(input: ReviewInput, apiKey: string, requestedModel: string): Promise<{
   prepared: PreparedPayload;
   llm: GenerateResponse["llm"];
   changes: CreateReviewSessionResponse["changes"];
   cards: ReviewSessionCard[];
 }> {
   const prepared = buildPreparedPayload(input);
+  const registry = getTemplateRegistry();
   const deterministicFindings = runDeterministicRules(prepared.promptPacket);
   const changes = extractChanges(prepared.promptPacket);
+  const selection = config.openRouterTestMode
+    ? {
+        rawContent: JSON.stringify({ classifications: [] }),
+        model: "test-mode",
+        latencyMs: 0,
+        receivedAt: new Date().toISOString(),
+        classifications: [],
+        findings: []
+      }
+    : await sendToOpenRouter({ apiKey, model: requestedModel, prompts: prepared.prompts, changes, registry });
 
-  let rawContent = JSON.stringify({ classifications: [] });
-  let model = config.openRouterTestMode ? "test-mode" : requestedModel;
-  let latencyMs = 0;
-  let receivedAt = new Date().toISOString();
-  let classifications: ReviewClassification[] = [];
-  let llmFindings: string[] = [];
-
-  if (!config.openRouterTestMode) {
-    const llmSelection = await sendToOpenRouter({
-      apiKey,
-      model: requestedModel,
-      prompts: prepared.prompts,
-      changes,
-      registry: getTemplateRegistry()
-    });
-
-    rawContent = llmSelection.rawContent;
-    model = llmSelection.model;
-    latencyMs = llmSelection.latencyMs;
-    receivedAt = llmSelection.receivedAt;
-    classifications = llmSelection.classifications;
-    llmFindings = llmSelection.findings;
-  }
-
-  const seen = new Set<string>(deterministicFindings);
-  const mergedFindings = [...deterministicFindings];
-  for (const id of llmFindings) {
-    if (!seen.has(id)) {
-      seen.add(id);
-      mergedFindings.push(id);
-    }
-  }
-
-  const result = buildLlmResult({
-    reviewActionId: input.reviewActionId,
-    prepared,
-    rawContent,
-    model,
-    latencyMs,
-    receivedAt,
-    matchedTemplateIds: mergedFindings,
-    classifications
-  });
+  // The renderer keeps the first occurrence of each known template, so deterministic findings lead.
+  const rendered = renderFeedbackFromTemplateMatches(
+    input.reviewActionId,
+    [...deterministicFindings, ...selection.findings],
+    registry
+  );
 
   return {
-    prepared: result.prepared,
-    llm: result.llm,
+    prepared,
+    llm: {
+      feedback: rendered.feedback,
+      rawContent: selection.rawContent,
+      model: selection.model,
+      latencyMs: selection.latencyMs,
+      receivedAt: selection.receivedAt,
+      matchedTemplateIds: rendered.matchedTemplateIds,
+      classifications: selection.classifications,
+      templateRegistryVersion: registry.registryVersion
+    },
     changes,
     cards: buildSessionCards({
       reviewActionId: input.reviewActionId,
       changes,
-      classifications
+      classifications: selection.classifications,
+      registry
     })
   };
 }
 
-export { buildPreparedPayload };
-
-export async function generateFeedback(input: {
-  reviewActionId: string;
-  original: NormalizedState;
-  current: NormalizedState;
-  babelDiff?: BabelDiffPayload | null;
-}, apiKey: string, model: string): Promise<GenerateResponse> {
-  try {
-    await logReviewTextPair({
+export async function generateFeedback(input: ReviewInput, apiKey: string, model: string): Promise<GenerateResponse> {
+  await bestEffort("review pair log", () =>
+    logReviewTextPair({
       reviewActionId: input.reviewActionId,
       original: input.original,
       current: input.current
-    });
-  } catch (error) {
-    console.error(
-      `[babel-review-backend] failed to write review pair log: ${
-        error instanceof Error ? error.message : String(error)
-      }`
-    );
-  }
+    })
+  );
 
-  const outcome = await computeReviewOutcome(input, apiKey, model);
-  const result: GenerateResponse = {
-    prepared: outcome.prepared,
-    llm: outcome.llm
-  };
+  const { prepared, llm } = await computeReviewOutcome(input, apiKey, model);
 
   await safeLogAnalytics({
     eventType: "review_generate",
@@ -505,24 +378,23 @@ export async function generateFeedback(input: {
     original: input.original,
     current: input.current,
     babelDiff: input.babelDiff,
-    prepared: result.prepared,
-    aiReview: result.llm,
+    prepared,
+    aiReview: llm,
     metadata: {
       source: "generateFeedback",
       testMode: config.openRouterTestMode,
-      templateRegistryVersion: result.llm.templateRegistryVersion
+      templateRegistryVersion: llm.templateRegistryVersion
     }
   });
 
-  return result;
+  return { prepared, llm };
 }
 
-export async function createInteractiveReviewSession(input: {
-  reviewActionId: string;
-  original: NormalizedState;
-  current: NormalizedState;
-  babelDiff?: BabelDiffPayload | null;
-}, apiKey: string, model: string): Promise<CreateReviewSessionResponse> {
+export async function createInteractiveReviewSession(
+  input: ReviewInput,
+  apiKey: string,
+  model: string
+): Promise<CreateReviewSessionResponse> {
   const outcome = await computeReviewOutcome(input, apiKey, model);
   const session = await createStoredReviewSession(config.reviewSessionsDir, {
     reviewActionId: input.reviewActionId,
@@ -560,10 +432,7 @@ export async function createInteractiveReviewSession(input: {
 }
 
 export async function getInteractiveReviewSession(sessionId: string): Promise<CreateReviewSessionResponse> {
-  const session = await getReviewSession(config.reviewSessionsDir, sessionId);
-  if (!session) {
-    throw new Error("Review session not found.");
-  }
+  const session = await requireSession(sessionId);
 
   await logSessionEvent(session, "review_session_opened", {}, {
     feedback: session.categoryFeedback,
@@ -580,33 +449,28 @@ export async function updateInteractiveReviewSessionComments(input: {
   sessionComment?: string;
 }): Promise<CreateReviewSessionResponse> {
   const session = await updateReviewSession(config.reviewSessionsDir, input.sessionId, (current) => {
-    const nextCardComments = { ...current.comments.cardComments };
-    if (input.cardComments && typeof input.cardComments === "object") {
-      for (const [cardId, value] of Object.entries(input.cardComments)) {
-        const text = typeof value === "string" ? value.trim() : "";
-        if (text) {
-          nextCardComments[cardId] = text;
-        } else {
-          delete nextCardComments[cardId];
-        }
+    const cardComments = { ...current.comments.cardComments };
+    for (const [cardId, value] of Object.entries(input.cardComments || {})) {
+      const text = typeof value === "string" ? value.trim() : "";
+      if (text) {
+        cardComments[cardId] = text;
+      } else {
+        delete cardComments[cardId];
       }
     }
 
     return {
       ...current,
       comments: {
-        sessionComment:
-          typeof input.sessionComment === "string"
-            ? input.sessionComment.trim()
-            : current.comments.sessionComment,
-        cardComments: nextCardComments
+        sessionComment: input.sessionComment?.trim() ?? current.comments.sessionComment,
+        cardComments
       }
     };
   });
 
   await logSessionEvent(session, "review_card_commented", {
     commentedCardIds: Object.keys(input.cardComments || {}),
-    hasSessionComment: typeof input.sessionComment === "string" && !!input.sessionComment.trim()
+    hasSessionComment: !!input.sessionComment?.trim()
   });
 
   return toSessionResponse(session);
@@ -623,7 +487,13 @@ export async function updateInteractiveReviewSessionCardTemplateMatch(input: {
   }
 
   const session = await updateSessionCard(input.sessionId, input.cardId, (card, current) =>
-    applyTemplateMatchToCard({ card, reviewActionId: current.reviewActionId, template })
+    matchCardManually(card, {
+      category: template.category,
+      templateId: template.id,
+      title: template.title,
+      description: template.description,
+      opinionText: renderTemplateOpinionText(template, current.reviewActionId)
+    })
   );
 
   await logSessionEvent(session, "review_card_commented", {
@@ -652,13 +522,8 @@ export async function clearInteractiveReviewSessionCardTemplateMatch(input: {
 export async function generateInteractiveTemplateSuggestions(input: {
   sessionId: string;
 }, apiKey: string): Promise<CreateReviewSessionResponse> {
-  const existing = await getReviewSession(config.reviewSessionsDir, input.sessionId);
-  if (!existing) {
-    throw new Error("Review session not found.");
-  }
-
   const proposals = await generateTemplateSuggestions({
-    session: existing,
+    session: await requireSession(input.sessionId),
     openRouterApiKey: apiKey,
     testMode: config.openRouterTestMode
   });
@@ -680,48 +545,28 @@ export async function decideInteractiveTemplateSuggestion(input: {
   proposalId: string;
   decision: "approved" | "rejected";
 }): Promise<CreateReviewSessionResponse> {
+  let decided!: TemplateSuggestionProposal;
+  // Unknown proposals throw inside the updater so a failed decision never rewrites the session.
   const session = await updateReviewSession(config.reviewSessionsDir, input.sessionId, (current) => {
+    if (!current.proposals.some((item) => item.proposalId === input.proposalId)) {
+      throw new Error("Template suggestion not found.");
+    }
     const decidedAt = new Date().toISOString();
-    const proposals = current.proposals.map((proposal) => {
-      if (proposal.proposalId !== input.proposalId) {
-        return proposal;
-      }
-      return {
-        ...proposal,
-        decision: input.decision,
-        decidedAt
-      };
-    });
-
-    const next: ReviewSessionRecord = {
-      ...current,
-      proposals
-    };
-
-    if (input.decision !== "approved") {
-      return next;
-    }
-
-    const approvedProposal = proposals.find((proposal) => proposal.proposalId === input.proposalId);
-    if (!approvedProposal) {
-      return next;
-    }
-
-    return applyApprovedProposalToSession(next, approvedProposal);
+    const proposals = current.proposals.map((item) =>
+      item.proposalId === input.proposalId ? { ...item, decision: input.decision, decidedAt } : item
+    );
+    decided = proposals.find((item) => item.proposalId === input.proposalId)!;
+    const next: ReviewSessionRecord = { ...current, proposals };
+    return input.decision === "approved" ? applyApprovedProposalToSession(next, decided) : next;
   });
-
-  const proposal = session.proposals.find((item) => item.proposalId === input.proposalId);
-  if (!proposal) {
-    throw new Error("Template suggestion not found.");
-  }
 
   if (input.decision === "approved") {
     const queueItem: PendingTemplateProposalQueueItem = {
-      queueId: proposal.proposalId,
-      approvedAt: proposal.decidedAt || new Date().toISOString(),
+      queueId: decided.proposalId,
+      approvedAt: decided.decidedAt!,
       sessionId: session.sessionId,
       reviewActionId: session.reviewActionId,
-      proposal
+      proposal: decided
     };
     try {
       await persistApprovedTemplateSuggestion(queueItem);
@@ -733,8 +578,8 @@ export async function decideInteractiveTemplateSuggestion(input: {
   await logSessionEvent(
     session,
     input.decision === "approved" ? "template_suggestion_approved" : "template_suggestion_rejected",
-    { proposalId: proposal.proposalId, operation: proposal.operation },
-    { proposal }
+    { proposalId: decided.proposalId, operation: decided.operation },
+    { proposal: decided }
   );
 
   return toSessionResponse(session);
@@ -744,10 +589,7 @@ export async function finalizeInteractiveReviewSession(input: {
   sessionId: string;
   mode: "skip" | "apply";
 }): Promise<FinalizeReviewSessionResponse> {
-  const session = await getReviewSession(config.reviewSessionsDir, input.sessionId);
-  if (!session) {
-    throw new Error("Review session not found.");
-  }
+  const session = await requireSession(input.sessionId);
 
   await logSessionEvent(
     session,
@@ -763,25 +605,16 @@ export async function finalizeInteractiveReviewSession(input: {
     categoryFeedback: session.categoryFeedback,
     appliedAt: new Date().toISOString(),
     mode: input.mode,
-    aiReview: toSessionResponse(session).aiReview
+    aiReview: sessionAiReview(session)
   };
 }
 
-export async function submitTranscriptReviewActionAnalytics(input: {
-  reviewActionId: string;
-  original: NormalizedState;
-  current: NormalizedState;
-  babelDiff?: BabelDiffPayload | null;
+export async function submitTranscriptReviewActionAnalytics(input: ReviewInput & {
   inputBoxes?: Record<string, unknown>;
   aiReview?: unknown;
   metadata?: Record<string, unknown>;
 }): Promise<SubmitTranscriptReviewAnalyticsResponse> {
-  const prepared = buildPreparedPayload({
-    reviewActionId: input.reviewActionId,
-    original: input.original,
-    current: input.current,
-    babelDiff: input.babelDiff
-  });
+  const prepared = buildPreparedPayload(input);
 
   await safeLogAnalytics({
     eventType: "submit_transcript_review_action",
@@ -802,4 +635,3 @@ export async function submitTranscriptReviewActionAnalytics(input: {
     prepared
   };
 }
-
