@@ -51,7 +51,10 @@ export function createApp(): AnyElysia {
       cors({
         origin: config.corsOrigin,
         methods: ["GET", "POST", "OPTIONS"],
-        allowedHeaders: ["Content-Type", "Authorization", "X-OpenRouter-Key", "X-OpenRouter-Model"]
+        allowedHeaders: ["Content-Type", "Authorization", "X-OpenRouter-Key", "X-OpenRouter-Model"],
+        // Clients send keys in headers, never cookies; allowing credentials would let any allowed (or, by
+        // default, every) origin read Lab responses using the browser's cached Basic credentials.
+        credentials: false
       })
     )
     .onParse(({ request, path }, contentType) => {

@@ -102,6 +102,19 @@ it('protects recent history, prompt mutation and replay with Lab authentication'
   expect(response.status).toBe(200);
   expect((await response.json()).items).toHaveLength(1);
 });
+it('never lets other origins read Lab responses with the browser\'s cached Basic credentials', async () => {
+  config.corsOrigin = true;
+  const app = createApp();
+  const headers = { Origin: 'https://attacker.example', Authorization: `Basic ${btoa('lab:test')}` };
+  const read = await app.handle(new Request('http://localhost/api/review-history', { headers }));
+  const preflight = await app.handle(new Request('http://localhost/api/templates-lab/prompts', {
+    method: 'OPTIONS', headers: { Origin: 'https://attacker.example', 'Access-Control-Request-Method': 'POST' }
+  }));
+  expect(read.status).toBe(200);
+  // Browsers only expose credentialed cross-origin responses when the server opts in to credentials.
+  expect(read.headers.get('access-control-allow-credentials')).toBeNull();
+  expect(preflight.headers.get('access-control-allow-credentials')).toBeNull();
+});
 it('compares Lab credentials in constant time over equal-length digests for both fields', async () => {
   const compare = spyOn(crypto, 'timingSafeEqual');
   try {
