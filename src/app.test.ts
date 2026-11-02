@@ -901,7 +901,7 @@ describe("createApp", () => {
     config.reviewSessionsDir = join(directory, "sessions");
     process.env.TEMPLATE_REGISTRY_DIR = join(directory, "templates");
     resetTemplateRegistryCache();
-    const app = createApp().listen({ port: 0, hostname: "127.0.0.1" });
+    const app = createApp({ opsDataDir: join(directory, "ops") }).listen({ port: 0, hostname: "127.0.0.1" });
     try {
       const bodyRoutes = app.routes.filter((route) => ["POST", "PUT", "PATCH", "DELETE"].includes(route.method));
       expect(bodyRoutes.map((route) => route.path)).toContain("/api/review/generate");
@@ -929,6 +929,44 @@ describe("createApp", () => {
       config.reviewSessionsDir = previous.sessionsDir;
       if (previous.templates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
       else process.env.TEMPLATE_REGISTRY_DIR = previous.templates;
+      resetTemplateRegistryCache();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("contract C-TEXT-1: reads numeric segment content as its digits and missing content as empty text", async () => {
+    // Babel delivers digit-only segment text as a JSON number (`content: 11`) and may omit an empty segment's text.
+    const logged = spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(join(tmpdir(), "segment-text-"));
+    const previousTemplates = process.env.TEMPLATE_REGISTRY_DIR;
+    process.env.TEMPLATE_REGISTRY_DIR = join(directory, "templates");
+    resetTemplateRegistryCache();
+    const segment = (id: string, start: number, content: unknown) => ({
+      id, type: "TRANSCRIPTION", processedRecordingId: "track", startTimeInSeconds: start, endTimeInSeconds: start + 1,
+      ...(content === undefined ? {} : { content })
+    });
+    const state = (actionId: string, actionLevel: number, second: unknown) => ({
+      actionId, actionLevel, actionDecision: "", recordings: [], lintErrors: [], capturedAt: "",
+      annotations: [segment("a1", 0, 11), segment("a2", 1, second)]
+    });
+    const app = createApp({ opsDataDir: join(directory, "ops") }).listen({ port: 0, hostname: "127.0.0.1" });
+    try {
+      const response = await originalFetch(`http://127.0.0.1:${app.server!.port}/api/trpc/transcriptions.submitTranscriptReviewAction`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reviewActionId: "action-2", original: state("action-1", 1, "hello"), current: state("action-2", 2, undefined) })
+      });
+      expect(response.status).toBe(200);
+      const entry = logged.mock.calls.map(([line]) => JSON.parse(String(line))).find((item) => item.logType === "review_analytics");
+      expect(entry.originalText).toBe("11\nhello");
+      expect(entry.currentText).toBe("11");
+      expect(entry.original.annotations.map((item: { content: unknown }) => item.content)).toEqual(["11", "hello"]);
+      expect(entry.current.annotations.map((item: { content: unknown }) => item.content)).toEqual(["11", ""]);
+    } finally {
+      app.stop();
+      logged.mockRestore();
+      if (previousTemplates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
+      else process.env.TEMPLATE_REGISTRY_DIR = previousTemplates;
       resetTemplateRegistryCache();
       rmSync(directory, { recursive: true, force: true });
     }

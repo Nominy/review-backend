@@ -140,7 +140,7 @@ describe("audio cue slicing", () => {
     }
   }, 30_000);
 
-  test("contract C-DRAFT-4: kills an audio tool that never exits and reports the timeout", async () => {
+  test("contract C-DRAFT-3: kills an audio tool that never exits and reports the timeout", async () => {
     process.env.DRAFT_AUDIO_TOOL_TIMEOUT_MS = "50";
     const name = path.parse(process.execPath).name;
     // The runtime itself stands in for a hung ffmpeg. Without the kill this never settles and the test times out.

@@ -22,6 +22,13 @@ Guarded by:
 - `src/app.test.ts` — `contract C-HTTP-3: reports every malformed review request body as a 400 client error`
 - `src/app.test.ts` — `contract C-HTTP-3: rejects drafting rows whose timing is not a number or null before any model call`
 
+## C-TEXT-1 — Annotation text may be a string, a number or missing; numbers read as their digits
+Review, grading and review-submission requests accept segment `content` as a string, a JSON number or absent/null: `content: 11` is read as the text "11", missing content as "" — never a 400 or a dropped segment. Other non-text content stays a 400.
+Why: Babel started delivering digit-only segment text as JSON numbers (`content: 11`); fixed client-side in Helper 1.0.318, Gold 0.4.5, Review Helper 0.3.30 and here in 517f12f.
+Guarded by:
+- `src/app.test.ts` — `contract C-TEXT-1: reads numeric segment content as its digits and missing content as empty text`
+- `src/apps/review/numeric-content.test.ts` — `contract C-TEXT-1: review generate and grade take numeric (11 -> "11") and missing ("") segment content as text and reach OpenRouter`
+
 ## C-KEY-1 — Model requests run only on the caller's own OpenRouter key
 Review, grading, template suggestions and Lab replays use the OpenRouter key supplied with the request; a server key is never a fallback, and a request without a key is answered 400 "OpenRouter key is required" without any model call (Lab prompt previews need no key).
 Why: README "A server `OPENROUTER_API_KEY` is not a fallback"; users pay for their own requests.
@@ -45,17 +52,12 @@ Guarded by:
 - `src/apps/grading/grading.test.ts` — `contract C-GRADE-1: offers only capped scores and returns every category with deterministic notes and evidence`
 - `src/apps/grading/grading.test.ts` — `contract C-GRADE-1: does not fabricate grades or repair incomplete decisions`
 
-## C-AUTH-1 — Lab and review history require the Lab login
-Templates Lab pages and APIs, review history, prompt changes, pins and replays answer 401 without valid Lab Basic credentials.
-Why: review history contains annotators' transcripts; README "Admin: `/templates-lab` … uses HTTP Basic Auth".
+## C-AUTH-1 — Lab and review history are readable only with the Lab login
+Templates Lab pages and APIs, review history, prompt changes, pins and replays answer 401 without valid Lab Basic credentials, and responses never allow credentialed CORS, so a page on another origin cannot read them through the browser's cached credentials.
+Why: review history contains annotators' transcripts (README "uses HTTP Basic Auth"); df55429 stopped allowing credentialed CORS.
 Guarded by:
 - `src/apps/review/lab.test.ts` — `contract C-AUTH-1: protects recent history, prompt mutation and replay with Lab authentication`
-
-## C-CORS-1 — Other origins cannot read Lab responses with cached credentials
-Responses never allow credentialed CORS, so a page on another origin cannot read Lab or history data through the browser's cached Basic credentials.
-Why: df55429 stopped allowing credentialed CORS.
-Guarded by:
-- `src/apps/review/lab.test.ts` — `contract C-CORS-1: never lets other origins read Lab responses with the browser's cached Basic credentials`
+- `src/apps/review/lab.test.ts` — `contract C-AUTH-1: never lets other origins read Lab responses with the browser's cached Basic credentials`
 
 ## C-DRAFT-1 — Retrying a draft never pays twice for one that is running
 A retry with the same `draftSessionId` while that draft is running (even past 30 minutes) returns the running draft's rows without a second model call; a retry after a failed draft drafts again.
@@ -73,17 +75,12 @@ Guarded by:
 - `src/apps/drafting/rewrite-service.test.ts` — `contract C-DRAFT-2: falls back only for the failing row and continues the transcript`
 - `src/apps/drafting/rewrite-service.test.ts` — `contract C-DRAFT-2: keeps final draft rows in input order even when responses finish out of order`
 
-## C-DRAFT-3 — Long draft streams stay alive until done
-A streamed draft sends keepalive comments while rows are pending and ends with a `done` event, so proxies do not cut a long draft.
-Why: drafts stream through nginx (74ff0b0); a stream idle while rows are drafted would be cut by proxy timeouts.
+## C-DRAFT-3 — A long draft never stalls silently
+A streamed draft sends keepalive comments while rows are pending and ends with a `done` event, and an ffmpeg/ffprobe run exceeding `DRAFT_AUDIO_TOOL_TIMEOUT_MS` is killed and reported as a timeout instead of hanging the draft.
+Why: drafts stream through nginx (74ff0b0), whose timeouts cut idle streams; 4b6752c — a hung audio tool stalled the draft forever.
 Guarded by:
 - `src/app.test.ts` — `contract C-DRAFT-3: keeps long-running draft streams alive while waiting for rows`
-
-## C-DRAFT-4 — A hung audio tool cannot stall a draft
-An ffmpeg/ffprobe run exceeding `DRAFT_AUDIO_TOOL_TIMEOUT_MS` is killed and reported as a timeout instead of hanging the draft.
-Why: 4b6752c — a hung audio tool stalled the draft forever.
-Guarded by:
-- `src/apps/drafting/audio-cues.test.ts` — `contract C-DRAFT-4: kills an audio tool that never exits and reports the timeout`
+- `src/apps/drafting/audio-cues.test.ts` — `contract C-DRAFT-3: kills an audio tool that never exits and reports the timeout`
 
 ## C-LANES-1 — Each draft row hears its own speaker's lane
 The audio sent with a draft row comes only from the lane of that row's speaker, also when lane names differ only in non-Russian letters.
@@ -117,3 +114,30 @@ Guarded by:
 Why: the Community Center feed links annotators to this address ("Что Gold Drafting отправляет и хранит").
 Guarded by:
 - `src/app.test.ts` — `contract C-PRIV-1: serves the dedicated gold drafting privacy page`
+
+## C-DIAG-1 — Helper diagnostics keep only documented, aggregated fields; the summary needs the ops token
+`POST /api/helper/diagnostics` answers 204 and stores only daily counts per helperVersion/check/status/reason (plus Gold version and browser major); unknown fields, task data, URLs, names and IPs are never stored. `GET /api/helper/diagnostics/summary` answers 401 without the `OPS_WATCH_TOKEN` bearer (503 when no token is configured).
+Why: Helper's startup check detected Babel's numeric `content` but only told the user; reports must reach operators without collecting annotators' data (5c3ff81).
+Guarded by:
+- `src/apps/ops/diagnostics.test.ts` — `contract C-DIAG-1: stores only the documented fields as daily counts per helperVersion/check/reason and answers 204`
+- `src/apps/ops/diagnostics.test.ts` — ``contract C-DIAG-1: the summary needs the OPS_WATCH_TOKEN bearer and sums days since `since` ``
+
+## C-DIAG-2 — Helper can report from its extension, without widening CORS elsewhere
+The diagnostics route answers the Helper extension origin's (and the dashboard's) preflight and POST, without credentials; other origins get no CORS, and every other route keeps the app-wide CORS list.
+Why: Helper posts from `chrome-extension://dldjgploldmldipplklepcpjdjhehald`; opening it for other routes would expose them (5c3ff81).
+Guarded by:
+- `src/apps/ops/diagnostics.test.ts` — `contract C-DIAG-2: answers the Helper extension origin's preflight and POST, on this route only`
+
+## C-DIAG-3 — Diagnostics stay bounded
+Malformed or free-text reports answer 400, bodies over 8 KiB 413, more than 20 reports per IP in 10 minutes 429 with Retry-After, and daily aggregates older than the retention period (90 days) are deleted.
+Why: a public, unauthenticated endpoint must not become a data sink or a disk filler (5c3ff81).
+Guarded by:
+- `src/apps/ops/diagnostics.test.ts` — `contract C-DIAG-3: rejects malformed, free-text, oversized and flooding reports`
+- `src/apps/ops/diagnostics.test.ts` — `contract C-DIAG-3: deletes daily aggregates older than the retention period`
+
+## C-OPS-1 — Operators can see per-route outcomes, including bare framework answers
+`GET /api/ops/stats` (401 without the ops bearer token) reports served responses per method, route and status since start and per hour, counts framework-answered (bare) responses such as failed body parses separately, keeps production smoke requests apart, and keeps hourly counts across restarts.
+Why: the 1 Nov bare-400 outage went unnoticed for ~36 h because nothing counted what served routes answered (5c3ff81).
+Guarded by:
+- `src/apps/ops/route-stats.test.ts` — `contract C-OPS-1: counts served responses per route+status, flags framework-answered (bare) ones and keeps smoke apart`
+- `src/apps/ops/route-stats.test.ts` — `contract C-OPS-1: hourly counters persist across restarts and mark the hours the process was up`

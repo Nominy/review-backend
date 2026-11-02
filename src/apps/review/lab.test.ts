@@ -102,7 +102,7 @@ it('contract C-AUTH-1: protects recent history, prompt mutation and replay with 
   expect(response.status).toBe(200);
   expect((await response.json()).items).toHaveLength(1);
 });
-it('contract C-CORS-1: never lets other origins read Lab responses with the browser\'s cached Basic credentials', async () => {
+it('contract C-AUTH-1: never lets other origins read Lab responses with the browser\'s cached Basic credentials', async () => {
   config.corsOrigin = true;
   const app = createApp();
   const headers = { Origin: 'https://attacker.example', Authorization: `Basic ${btoa('lab:test')}` };

@@ -71,7 +71,7 @@ describe("Helper diagnostics over served HTTP", () => {
     ]);
   });
 
-  it("contract C-DIAG-2: the summary needs the OPS_WATCH_TOKEN bearer and sums days since `since`", async () => {
+  it("contract C-DIAG-1: the summary needs the OPS_WATCH_TOKEN bearer and sums days since `since`", async () => {
     expect((await post(report())).status).toBe(204);
     expect((await post(report({ helperVersion: "1.0.99" }))).status).toBe(204);
     const summary = (headers: Record<string, string>, query = "") =>
@@ -97,7 +97,7 @@ describe("Helper diagnostics over served HTTP", () => {
     }
   });
 
-  it("contract C-DIAG-3: answers the Helper extension origin's preflight and POST, on this route only", async () => {
+  it("contract C-DIAG-2: answers the Helper extension origin's preflight and POST, on this route only", async () => {
     const preflight = await fetch(`${base}/api/helper/diagnostics`, {
       method: "OPTIONS",
       headers: { Origin: EXTENSION_ORIGIN, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type" }
@@ -136,7 +136,7 @@ describe("Helper diagnostics over served HTTP", () => {
     }
   });
 
-  it("contract C-DIAG-4: rejects malformed, free-text, oversized and flooding reports", async () => {
+  it("contract C-DIAG-3: rejects malformed, free-text, oversized and flooding reports", async () => {
     const bad = [
       report({ schema: "other" }),
       report({ helperVersion: "latest" }),
@@ -166,7 +166,7 @@ describe("Helper diagnostics over served HTTP", () => {
     expect((await post(report(), { "X-Forwarded-For": "203.0.113.10" })).status).toBe(204);
   });
 
-  it("contract C-DIAG-5: deletes daily aggregates older than the retention period", () => {
+  it("contract C-DIAG-3: deletes daily aggregates older than the retention period", () => {
     const now = Date.parse("2026-11-02T12:00:00Z");
     const folder = join(directory, "helper-diagnostics");
     mkdirSync(folder, { recursive: true });

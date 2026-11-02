@@ -48,7 +48,7 @@ describe("route health counters over served HTTP", () => {
     }
   });
 
-  it("contract C-OPS-2: hourly counters persist across restarts and mark the hours the process was up", () => {
+  it("contract C-OPS-1: hourly counters persist across restarts and mark the hours the process was up", () => {
     const directory = tempDir();
     let now = Date.parse("2026-11-02T10:15:00Z");
     const first = new RouteStats(directory, () => now);
