@@ -1,6 +1,24 @@
 import { createApp } from "./app";
 import { config } from "./config";
-const app = createApp();
+const app = createApp({ persistRouteStats: true });
+const ROUTE_STATS_FLUSH_MS = 60_000;
+
+function flushRouteStats(): void {
+  try {
+    app.routeStats.flush();
+  } catch (error) {
+    console.error(`[babel-review-backend] route stats flush failed: ${(error as Error).message}`);
+  }
+}
+
+setInterval(flushRouteStats, ROUTE_STATS_FLUSH_MS).unref();
+// PM2 restarts with SIGINT; keep the last minute of route counters.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    flushRouteStats();
+    process.exit(0);
+  });
+}
 
 app.listen({
   hostname: config.host,

@@ -19,6 +19,8 @@ Thumbs.db
 
 # Local artifact accidentally generated in this workspace.
 NUL
+# Previous release the deploy workflow restores on a failed health check or smoke.
+.deploy-previous/
 data/
 !src/apps/drafting/data/
 !src/apps/drafting/data/examples/

@@ -29,6 +29,9 @@ PowerShell: use `Copy-Item .env.runtime.example .env.runtime` instead of `cp`. T
 - `DRAFT_MAX_REQUEST_BODY_MB` (default `512`) caps request bodies server-wide for drafting and broker audio uploads. JSON bodies on every other route (review, grading, Lab) are capped at 16 MiB and rejected with HTTP 413 above it.
 - `DRAFT_AUDIO_TOOL_TIMEOUT_MS` (default `120000`) kills each ffmpeg/ffprobe run that exceeds it. In drafting, a killed slice becomes an `audio_input_error` warning on its rows and a killed duration probe slices without end clamping; broker transcription fails the request.
 - `REVIEW_SESSION_RETENTION_DAYS` (default `90`) deletes interactive review session files in `REVIEW_SESSIONS_DIR` that have not been written for that many days. Creating a session triggers the check, at most once per hour.
+- Review, grading and the analytics submit route take Babel's JSON-number segment content (`content: 11`) as the text `"11"`, and a missing/`null` content as `""`.
+- Helper diagnostics: `POST /api/helper/diagnostics` takes `{ schema: "babel-helper-diagnostics-v1", helperVersion, goldVersion|null, browserMajor|null, checks: [{ id, status: "failed"|"warning", reason }] }` (JSON ≤ 8 KiB, no credentials) from Workflow Helper's extension origin or the dashboard (CORS on this route only), answers 204, drops every other field, limits each IP to 20 reports per 10 minutes (addresses stay in memory), and adds the report to daily counts in `OPS_DATA_DIR/helper-diagnostics/YYYY-MM-DD.json`, deleted after `HELPER_DIAGNOSTICS_RETENTION_DAYS` (default `90`). See `/privacy`.
+- Ops read routes, bearer `OPS_WATCH_TOKEN` (unset: 503): `GET /api/helper/diagnostics/summary?since=<ISO>` (counts summed over the UTC days since then, default 7) and `GET /api/ops/stats?hours=48` (response counts per method+route+status since start and per UTC hour; `bare` counts responses the framework answered itself — parse/validation/not-found/uncaught errors — instead of the route's `{ error }`; requests with `X-Babel-Prod-Smoke: 1` count as `smoke` only). Hourly counts are merged every minute into `OPS_DATA_DIR/route-stats-hourly.json` (default `data/ops`) and kept 8 days.
 
 `build:lab` writes `dist/lab-ui.js`, `dist/lab-ui.css`, and `dist/recreation/`. Include all three outputs in deployments. `build:lab:ui` rebuilds only the shared UI assets.
 
@@ -45,6 +48,12 @@ bun run test:lab:browser
 ```
 
 The browser check also loads Review Helper's dev build from `../review-interceptor-extension/build/dev`; run `npm run build:dev` there first. It runs against an isolated backend with synthetic tasks and stubbed model responses.
+
+### Production smoke and watch
+
+`node scripts/prod-smoke.mjs [--base https://reviewgen.ovh] [--expect-commit <sha>]` sends real, Babel-shaped requests to the live service: `/health` (build commit), the Community feed, review generate and grade with a JSON-number segment content and a fake OpenRouter key (must reach OpenRouter's 401, never a 400), draft generate validation, and a Helper diagnostics preflight + POST from the extension origin (reported as Helper `0.0.0`). The deploy workflow runs it after every restart and, on any failure (install, restart, health or smoke), restores the previous release (commit and Lab build kept in `.deploy-previous/` on the server) and fails the job.
+
+`.github/workflows/production-watch.yml` (hourly and on demand) runs the smoke and `scripts/prod-watch.mjs`, which fails when the coordinator's `/health` does not answer or its current LFM3 release is not ready for timing and drafting, when no review/grade request succeeded in the last 6 full daytime hours (06–22 UTC), when a route's 5xx or bare 4xx responses spike (≥ 5 and ≥ 25 % over the last two hours), or when a startup check of the latest Helper version failed ≥ 3 times since yesterday. The repository secret `OPS_WATCH_TOKEN` is the same token the deploy writes into the server's `.env.runtime`.
 
 ## Deploy
 

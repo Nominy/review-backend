@@ -6,6 +6,9 @@ import { registerDraftingRoutes } from "./apps/drafting/routes";
 import { registerReviewRoutes } from "./apps/review/routes";
 import { registerGradingRoutes } from "./apps/grading/routes";
 import { registerCommunityRoutes } from "./apps/community/feed";
+import { HELPER_DIAGNOSTICS_MAX_BYTES, HELPER_DIAGNOSTICS_PATH, HelperDiagnosticsStore, ReportRateLimiter } from "./apps/ops/helper-diagnostics";
+import { RouteStats, SMOKE_HEADER } from "./apps/ops/route-stats";
+import { helperDiagnosticsCors, registerOpsRoutes } from "./apps/ops/routes";
 import { config } from "./config";
 import { getBuildInfo } from "./build-info";
 import { BACKEND_VERSION } from "./version";
@@ -24,25 +27,43 @@ export const MAX_JSON_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
 const AUDIO_UPLOAD_ROUTE_PREFIXES = ["/api/draft/", "/api/broker/"];
 
 class PayloadTooLargeError extends Error {
-  constructor() {
-    super(`Request body is too large (limit ${MAX_JSON_REQUEST_BODY_BYTES / 1024 / 1024} MiB).`);
+  constructor(limit: number) {
+    super(`Request body is too large (limit ${limit >= 1024 * 1024 ? `${limit / 1024 / 1024} MiB` : `${limit / 1024} KiB`}).`);
   }
 }
 
-async function readBoundedJson(request: Request): Promise<unknown> {
-  if (Number(request.headers.get("content-length")) > MAX_JSON_REQUEST_BODY_BYTES) {
-    throw new PayloadTooLargeError();
+async function readBoundedJson(request: Request, limit: number): Promise<unknown> {
+  if (Number(request.headers.get("content-length")) > limit) {
+    throw new PayloadTooLargeError(limit);
   }
   // Bun.serve's maxRequestBodySize bounds chunked uploads while the body is buffered here.
   const bytes = await request.arrayBuffer();
-  if (bytes.byteLength > MAX_JSON_REQUEST_BODY_BYTES) {
-    throw new PayloadTooLargeError();
+  if (bytes.byteLength > limit) {
+    throw new PayloadTooLargeError(limit);
   }
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-export function createApp(): AnyElysia {
+export type AppOptions = {
+  /** Route counters and Helper diagnostics aggregates; defaults to `OPS_DATA_DIR`. */
+  opsDataDir?: string;
+  /** Bearer token of the ops read routes; defaults to `OPS_WATCH_TOKEN`. */
+  opsWatchToken?: string;
+  /** Merge hourly route counters into the data dir (the served process); tests keep them in memory. */
+  persistRouteStats?: boolean;
+  now?: () => number;
+};
+
+export type CreatedApp = AnyElysia & { routeStats: RouteStats };
+
+export function createApp(options: AppOptions = {}): CreatedApp {
+  const opsDataDir = options.opsDataDir ?? config.opsDataDir;
+  const now = options.now ?? Date.now;
+  const routeStats = new RouteStats(options.persistRouteStats ? opsDataDir : null, now);
+  // Requests the framework answered itself (parse, validation, not found, uncaught errors): "bare" responses.
+  const frameworkAnswered = new WeakSet<Request>();
   const app = new Elysia()
+    .onRequest(helperDiagnosticsCors)
     .use(
       cors({
         origin: config.corsOrigin,
@@ -63,13 +84,21 @@ export function createApp(): AnyElysia {
       ) {
         return;
       }
-      return readBoundedJson(request);
+      return readBoundedJson(request, path === HELPER_DIAGNOSTICS_PATH ? HELPER_DIAGNOSTICS_MAX_BYTES : MAX_JSON_REQUEST_BODY_BYTES);
     })
-    .onError(({ code, error, set }) => {
+    .onError(({ code, error, request, set }) => {
       if (code === "PARSE" && error.cause instanceof PayloadTooLargeError) {
         set.status = 413;
         return { error: error.cause.message };
       }
+      frameworkAnswered.add(request);
+    })
+    .onAfterResponse(({ request, route, set, responseValue }) => {
+      const status = responseValue instanceof Response ? responseValue.status : Number(set.status) || 200;
+      routeStats.record(request.method, route, status, {
+        bare: frameworkAnswered.has(request),
+        smoke: request.headers.get(SMOKE_HEADER) === "1"
+      });
     })
     .get("/", () => ({
       ok: true,
@@ -98,6 +127,12 @@ export function createApp(): AnyElysia {
   registerDraftingRoutes(app);
   registerBrokerRoutes(app);
   registerCommunityRoutes(app);
+  registerOpsRoutes(app, {
+    stats: routeStats,
+    diagnostics: new HelperDiagnosticsStore(opsDataDir, config.helperDiagnosticsRetentionDays, now),
+    rateLimiter: new ReportRateLimiter(),
+    watchToken: options.opsWatchToken ?? config.opsWatchToken
+  });
 
-  return app;
+  return Object.assign(app as AnyElysia, { routeStats });
 }

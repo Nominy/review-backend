@@ -1,0 +1,48 @@
+name: Production watch
+
+# Hourly checks of the live services; a failed run emails the repository owner (GitHub's failed-workflow
+# notification). Rules: scripts/prod-smoke.mjs and scripts/prod-watch.mjs.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: production-watch
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SMOKE_BASE_URL: https://reviewgen.ovh
+      COORDINATOR_BASE_URL: https://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Backend smoke
+        id: smoke
+        continue-on-error: true
+        run: node scripts/prod-smoke.mjs --wait-seconds 60
+
+      - name: Coordinator, traffic, error-rate and Helper diagnostics rules
+        id: rules
+        continue-on-error: true
+        env:
+          OPS_WATCH_TOKEN: ${{ secrets.OPS_WATCH_TOKEN }}
+        run: node scripts/prod-watch.mjs
+
+      - name: Fail when any check failed
+        if: steps.smoke.outcome != 'success' || steps.rules.outcome != 'success'
+        run: |
+          echo "::error::Production watch failed (smoke: ${{ steps.smoke.outcome }}, rules: ${{ steps.rules.outcome }}); see the step summary."
+          exit 1

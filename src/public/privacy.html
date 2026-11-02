@@ -133,7 +133,7 @@
           dashboard. This page explains what review-related data is processed, how it is used, and
           what is disabled by default in the Chrome Web Store release.
         </p>
-        <div class="meta">Last updated: 2026-04-10</div>
+        <div class="meta">Last updated: 2026-11-02</div>
       </section>
 
       <section class="section">
@@ -184,6 +184,45 @@
           Chrome Web Store release configuration. When disabled, the backend does not retain those
           optional analytics records. Operational session data may still be stored as required for
           the interactive review workflow.
+        </p>
+      </section>
+
+      <section class="section" id="helper-diagnostics">
+        <h2>Babel Audio Workflow Helper startup diagnostics</h2>
+        <p>
+          When one of Babel Audio Workflow Helper's startup checks fails or warns (for example, Babel starts
+          delivering segment text in a shape the Helper does not expect), the Helper sends one small report to
+          <strong>https://reviewgen.ovh/api/helper/diagnostics</strong> so the maintainers learn about the
+          breakage instead of relying on each user to notice it. A report contains exactly:
+        </p>
+        <ul>
+          <li>the Helper version (for example <code>1.0.320</code>)</li>
+          <li>the Babel Gold Drafting version, if installed (for example <code>0.4.5</code>), otherwise none</li>
+          <li>the browser's major version number (for example <code>142</code>), otherwise none</li>
+          <li>for each failing check: the check's name, <code>failed</code> or <code>warning</code>, and a short
+            fixed reason code (at most 80 characters, letters, digits and <code>.</code> <code>_</code>
+            <code>:</code> <code>-</code> only)</li>
+        </ul>
+        <p>
+          Reports never contain task IDs, URLs, transcript text, audio, names, account data, cookies or any other
+          identifier, and are sent without credentials. The server rejects anything else in the shape above and
+          discards every other field unread.
+        </p>
+        <p>
+          The server does not store individual reports. It only adds them to daily counts per Helper version,
+          check, status and reason code, and per Helper version, Gold version and browser major version. The
+          sender's IP address is held in memory for at most 10 minutes to limit how many reports one address can
+          send, and is never written to disk. Daily counts are deleted after 90 days and are read only by the
+          maintainers' automated production check.
+        </p>
+      </section>
+
+      <section class="section" id="service-health">
+        <h2>Service health counters</h2>
+        <p>
+          To detect outages (for example every review request failing), the backend counts responses per
+          route, HTTP method, status code and hour. These counters contain no request content, keys, IP addresses
+          or identifiers, and hourly counts are deleted after 8 days.
         </p>
       </section>
 

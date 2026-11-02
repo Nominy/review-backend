@@ -32,6 +32,11 @@ export const config = {
   ),
   publicBaseUrl: optionalEnv("PUBLIC_BASE_URL", defaultPublicBaseUrl),
   corsOrigin: parseCorsOriginEnv("CORS_ALLOWED_ORIGINS"),
+  /** Bearer token of the ops read routes (/api/ops/stats, /api/helper/diagnostics/summary); unset disables them. */
+  opsWatchToken: optionalEnv("OPS_WATCH_TOKEN", ""),
+  /** Route health counters and Helper diagnostics aggregates. */
+  opsDataDir: optionalEnv("OPS_DATA_DIR", "data/ops"),
+  helperDiagnosticsRetentionDays: positiveIntegerEnv("HELPER_DIAGNOSTICS_RETENTION_DAYS", 90),
   templatesLabUsername: optionalEnv("TEMPLATES_LAB_USERNAME", ""),
   templatesLabPassword: optionalEnv("TEMPLATES_LAB_PASSWORD", ""),
   templatesLabEnabled:

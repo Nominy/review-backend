@@ -18,6 +18,7 @@ jobs:
       SERVER_HOST: ${{ secrets.SERVER_HOST }}
       SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
       SERVER_USER: ${{ secrets.SERVER_USER }}
+      OPS_WATCH_TOKEN: ${{ secrets.OPS_WATCH_TOKEN }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -84,6 +85,7 @@ jobs:
           test -n "$SERVER_USER"
           test -n "$SERVER_PASSWORD"
           test -n "$DEPLOY_PATH"
+          test -n "$OPS_WATCH_TOKEN"
 
       # The failed 34157378420 run filled the disk before changing the checkout.
       # Remove only that incomplete copy; live runtime data and older backups stay intact.
@@ -220,14 +222,24 @@ jobs:
           fi
           log "Backed up active runtime data to $backup_dir"
 
-          if [ -d .git ]; then
-            git rev-parse HEAD > .deploy-previous-commit
+          # Keep the running release (commit + Lab build) so a failed health check or smoke can restore it.
+          # A re-run of the same commit keeps the release recorded before it.
+          if [ -d .git ] && [ "$(git rev-parse HEAD)" != "$GIT_COMMIT" ]; then
+            rm -rf .deploy-previous.new
+            mkdir -p .deploy-previous.new
+            git rev-parse HEAD > .deploy-previous.new/commit
+            if [ -d dist ]; then
+              tar -czf .deploy-previous.new/dist.tgz -C dist .
+            fi
+            rm -rf .deploy-previous
+            mv .deploy-previous.new .deploy-previous
+            log "Kept previous release $(cat .deploy-previous/commit) in .deploy-previous"
           fi
-          log "Stored previous deployment commit marker"
+          rm -f .deploy-previous-commit
 
           git fetch origin main
           git reset --hard "$GIT_COMMIT"
-          git clean -fd -e .deploy-previous-commit -e .env.runtime -e data/ -e logs/ -e node_modules/ -e templates/
+          git clean -fd -e .deploy-previous/ -e .env.runtime -e data/ -e logs/ -e node_modules/ -e templates/
 
           # Ignored runtime data stays in place across reset/clean; do not restore
           # directory trees into themselves and create nested duplicate copies.
@@ -236,10 +248,12 @@ jobs:
           touch .env.runtime
           chmod 600 .env.runtime
           tmp_env="$(mktemp)"
-          awk "!/^(OPENROUTER_API_KEY|OPENROUTER_MODEL|GIT_COMMIT|GIT_BRANCH)=/" .env.runtime > "$tmp_env"
+          awk "!/^(OPENROUTER_API_KEY|OPENROUTER_MODEL|GIT_COMMIT|GIT_BRANCH|OPS_WATCH_TOKEN)=/" .env.runtime > "$tmp_env"
           printf "OPENROUTER_MODEL=google/gemini-3.7-flash\n" >> "$tmp_env"
           printf "GIT_COMMIT=%s\n" "$GIT_COMMIT" >> "$tmp_env"
           printf "GIT_BRANCH=%s\n" "$GIT_BRANCH" >> "$tmp_env"
+          # Supplied on stdin by the runner (never on a command line or in the logs).
+          printf "OPS_WATCH_TOKEN=%s\n" "${OPS_WATCH_TOKEN:?OPS_WATCH_TOKEN is required}" >> "$tmp_env"
           mv "$tmp_env" .env.runtime
           chmod 600 .env.runtime
           log "Rewrote .env.runtime"
@@ -322,27 +336,50 @@ jobs:
           }
 
           : "${DEPLOY_PATH:?DEPLOY_PATH is required}"
-          rollback_marker_file="$DEPLOY_PATH/.deploy-previous-commit"
-          if [ ! -f "$rollback_marker_file" ]; then
-            log "Rollback marker missing: $rollback_marker_file"
-            exit 1
-          fi
-
-          previous_commit="$(cat "$rollback_marker_file")"
-          if [ -z "$previous_commit" ]; then
-            log "Rollback marker is empty"
-            exit 1
-          fi
-
           cd "$DEPLOY_PATH"
-          git checkout "$previous_commit"
+          if [ ! -s .deploy-previous/commit ]; then
+            log "No previous release recorded in $DEPLOY_PATH/.deploy-previous"
+            exit 1
+          fi
+          previous_commit="$(cat .deploy-previous/commit)"
+
+          git reset --hard "$previous_commit"
+          git clean -fd -e .deploy-previous/ -e .env.runtime -e data/ -e logs/ -e node_modules/ -e templates/
           bun install --frozen-lockfile --production
+          if [ -f .deploy-previous/dist.tgz ]; then
+            rm -rf dist.rollback
+            mkdir dist.rollback
+            tar -xzf .deploy-previous/dist.tgz -C dist.rollback
+            rm -rf dist
+            mv dist.rollback dist
+          fi
+          tmp_env="$(mktemp)"
+          awk "!/^GIT_COMMIT=/" .env.runtime > "$tmp_env"
+          printf "GIT_COMMIT=%s\n" "$previous_commit" >> "$tmp_env"
+          mv "$tmp_env" .env.runtime
+          chmod 600 .env.runtime
+          # pm2 --update-env takes this shell environment, which carries the failed commit.
+          export GIT_COMMIT="$previous_commit"
           pm2 restart ecosystem.config.cjs --update-env || pm2 start ecosystem.config.cjs
           pm2 save
           log "Rolled back to $previous_commit"
           '
 
-          if ! run_remote_step "prepare" "$prep_script"; then
+          rollback_and_fail() {
+            log "$1; rolling back to the previous release"
+            local previous_commit
+            previous_commit="$(SSHPASS="$SERVER_PASSWORD" sshpass -e ssh $SSHOPTS "$SERVER_USER@$SERVER_HOST" \
+              "cat '$DEPLOY_PATH/.deploy-previous/commit' 2>/dev/null" || true)"
+            if run_remote_step "rollback" "$rollback_script" && run_remote_step "health" "$health_script"; then
+              log "Rollback to ${previous_commit:-unknown} is serving; smoke after rollback:"
+              node scripts/prod-smoke.mjs --expect-commit "$previous_commit" --wait-seconds 120 || log "Smoke after rollback failed too"
+            else
+              log "Rollback failed; production needs attention"
+            fi
+            exit 1
+          }
+
+          if ! run_remote_step "prepare" "$(printf "OPS_WATCH_TOKEN=%q\n" "$OPS_WATCH_TOKEN")$prep_script"; then
             log "Deployment prepare step failed"
             exit 1
           fi
@@ -351,27 +388,13 @@ jobs:
           SSHPASS="$SERVER_PASSWORD" sshpass -e scp $SSHOPTS \
             "$RUNNER_TEMP/review-lab-dist.tgz" "$SERVER_USER@$SERVER_HOST:$DEPLOY_PATH/.review-lab-dist.tgz"
 
-          if ! run_remote_step "install" "$install_script"; then
-            log "Dependency installation step failed"
-            exit 1
-          fi
+          run_remote_step "install" "$install_script" || rollback_and_fail "Dependency installation step failed"
+          run_remote_step "service" "$service_script" || rollback_and_fail "Service restart step failed"
+          run_remote_step "health" "$health_script" || rollback_and_fail "Health check failed"
 
-          if ! run_remote_step "service" "$service_script"; then
-            log "Service restart step failed"
-            exit 1
-          fi
-
-          if ! run_remote_step "health" "$health_script"; then
-            log "Health check failed; attempting rollback"
-            if run_remote_step "rollback" "$rollback_script"; then
-              log "Rollback completed successfully; verifying health after rollback"
-              if run_remote_step "health" "$health_script"; then
-                log "Rollback health check passed"
-              else
-                log "Rollback health check failed"
-              fi
-            fi
-            exit 1
-          fi
+          log "Post-deploy smoke against live https://reviewgen.ovh"
+          # No pipe: run_remote_step turns pipefail off, which would hide the smoke's exit status.
+          node scripts/prod-smoke.mjs --expect-commit "$GITHUB_SHA" --wait-seconds 120 \
+            || rollback_and_fail "Post-deploy smoke failed"
 
           log "Deployment completed successfully"
