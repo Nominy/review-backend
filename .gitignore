@@ -25,4 +25,6 @@ data/
 !src/apps/drafting/data/examples/*.json
 !src/apps/drafting/data/rule-packs/
 !src/apps/drafting/data/rule-packs/*.json
+!src/apps/community/data/
+!src/apps/community/data/feed.json
 /templates
