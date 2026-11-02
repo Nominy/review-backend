@@ -29,21 +29,16 @@ class PayloadTooLargeError extends Error {
   }
 }
 
-async function readBoundedJson(body: ReadableStream<Uint8Array>, contentLength: string | null): Promise<unknown> {
-  if (Number(contentLength) > MAX_JSON_REQUEST_BODY_BYTES) {
+async function readBoundedJson(request: Request): Promise<unknown> {
+  if (Number(request.headers.get("content-length")) > MAX_JSON_REQUEST_BODY_BYTES) {
     throw new PayloadTooLargeError();
   }
-  // Chunked uploads carry no Content-Length, so the cap is also enforced while streaming.
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of body) {
-    size += chunk.byteLength;
-    if (size > MAX_JSON_REQUEST_BODY_BYTES) {
-      throw new PayloadTooLargeError();
-    }
-    chunks.push(chunk);
+  // Bun.serve's maxRequestBodySize bounds chunked uploads while the body is buffered here.
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength > MAX_JSON_REQUEST_BODY_BYTES) {
+    throw new PayloadTooLargeError();
   }
-  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 export function createApp(): AnyElysia {
@@ -58,7 +53,9 @@ export function createApp(): AnyElysia {
         credentials: false
       })
     )
-    .onParse(({ request, path }, contentType) => {
+    .onParse(({ request }, contentType) => {
+      // Elysia's parse context has no `path`; reading it threw for every JSON request (a bare 400).
+      const path = new URL(request.url).pathname;
       if (
         !request.body ||
         !contentType.startsWith("application/json") ||
@@ -66,7 +63,7 @@ export function createApp(): AnyElysia {
       ) {
         return;
       }
-      return readBoundedJson(request.body, request.headers.get("content-length"));
+      return readBoundedJson(request);
     })
     .onError(({ code, error, set }) => {
       if (code === "PARSE" && error.cause instanceof PayloadTooLargeError) {

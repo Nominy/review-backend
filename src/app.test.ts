@@ -890,4 +890,19 @@ describe("createApp", () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it("parses JSON bodies of requests served over HTTP, not only through app.handle", async () => {
+    // The served parse context lacks fields app.handle provides; a parse hook reading them answered every
+    // JSON request with a bare 400 in production while app.handle tests passed.
+    const app = createApp().listen({ port: 0, hostname: "127.0.0.1" });
+    try {
+      const response = await originalFetch(`http://127.0.0.1:${app.server!.port}/api/review/generate`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "reviewActionId is required." });
+    } finally {
+      app.stop();
+    }
+  });
 });
