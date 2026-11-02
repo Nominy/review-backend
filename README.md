@@ -19,6 +19,7 @@ bun run dev
 PowerShell: use `Copy-Item .env.runtime.example .env.runtime` instead of `cp`. The app reads `.env.runtime` itself; use the scripts' `--no-env-file` Bun invocation.
 
 - Service: `http://127.0.0.1:3001`; health: `/health`.
+- Community Center feed: `/community/feed.json`, served from `src/apps/community/data/feed.json` (validated at startup; readable from `https://dashboard.babel.audio`, cached 5 minutes). After editing it, run `node scripts/sync-community-feed.mjs` in `babel-helper-extension-repo` to refresh Helper's bundled copy.
 - Admin: `/templates-lab`, enabled only when both `TEMPLATES_LAB_USERNAME` and `TEMPLATES_LAB_PASSWORD` are set; uses HTTP Basic Auth.
 - Model requests require a user OpenRouter key. A server `OPENROUTER_API_KEY` is not a fallback. Install Review Helper and save the key in its settings to run Lab model requests.
 - `HOST`, `PORT`, `CORS_ALLOWED_ORIGINS`, `REVIEW_DECISION_MODEL`, and `OPENROUTER_MODEL` are configurable in `.env.runtime`. Review classification and grading default to `cloudflare/clef-omni` through OpenRouter's `/api/alpha/decisions`; drafting and free-form template authoring retain the separate `OPENROUTER_MODEL` writing model. Set `OPENROUTER_TEST_MODE=true` only for deterministic local feedback without OpenRouter calls.

@@ -5,6 +5,7 @@ import { registerBrokerRoutes } from "./apps/drafting/broker-routes";
 import { registerDraftingRoutes } from "./apps/drafting/routes";
 import { registerReviewRoutes } from "./apps/review/routes";
 import { registerGradingRoutes } from "./apps/grading/routes";
+import { registerCommunityRoutes } from "./apps/community/feed";
 import { config } from "./config";
 import { getBuildInfo } from "./build-info";
 import { BACKEND_VERSION } from "./version";
@@ -99,6 +100,7 @@ export function createApp(): AnyElysia {
   registerGradingRoutes(app);
   registerDraftingRoutes(app);
   registerBrokerRoutes(app);
+  registerCommunityRoutes(app);
 
   return app;
 }
