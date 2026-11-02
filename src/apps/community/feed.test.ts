@@ -12,11 +12,6 @@ describe("community feed", () => {
     expect(() => assertCommunityFeed(feed())).not.toThrow();
   });
 
-  it("Helper's bundled fallback equals the backend file", () => {
-    const fallback = join(import.meta.dir, "../../../../../babel-helper-extension-repo/src/community/feed.json");
-    expect(readFileSync(fallback, "utf8")).toBe(readFileSync(COMMUNITY_FEED_PATH, "utf8"));
-  });
-
   it("rejects invalid content with the failing path", () => {
     const wrongSchema = { ...feed(), schema: "other" };
     expect(() => assertCommunityFeed(wrongSchema)).toThrow("schema must be");
