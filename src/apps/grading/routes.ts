@@ -1,4 +1,5 @@
 import { requestApiKey, requestModel } from "../../shared/review-key";
+import { normalizeAnnotationContents } from "../../shared/annotation-content";
 import type { AnyElysia } from 'elysia';
 import { getErrorMessage, getErrorStatus, isObject, respond } from '../../shared/http';
 import { generateGrades, type GradingInput } from './service';
@@ -11,6 +12,7 @@ export function validateGradingInput(body: unknown): asserts body is GradingInpu
   }
   for (const name of ['original', 'current'] as const) {
     const state = body[name];
+    if (isObject(state)) normalizeAnnotationContents(state.annotations);
     if (!isObject(state) || typeof state.actionId !== 'string' || !uuid.test(state.actionId)
       || !Array.isArray(state.annotations) || !state.annotations.length || state.annotations.length > 4000
       || !Array.isArray(state.recordings)) throw new Error(`${name} must contain a valid transcript snapshot.`);

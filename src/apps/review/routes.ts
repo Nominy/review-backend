@@ -32,6 +32,7 @@ import {
   isObject,
   respond
 } from "../../shared/http";
+import { normalizeAnnotationContents } from "../../shared/annotation-content";
 
 type PrepareBody = {
   reviewActionId: string;
@@ -86,6 +87,7 @@ function assertPrepareBody(body: unknown): asserts body is PrepareBody {
   for (const name of ["original", "current"] as const) {
     const annotations = (body[name] as Record<string, unknown>).annotations;
     if (annotations === undefined) continue;
+    normalizeAnnotationContents(annotations);
     // Metrics and analytics read these fields of every annotation; a malformed one must not reach them or the model.
     if (!Array.isArray(annotations) || !annotations.every((annotation) =>
       isObject(annotation) && typeof annotation.id === "string" && typeof annotation.content === "string"
