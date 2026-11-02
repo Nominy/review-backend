@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 describe("createApp", () => {
-  it("serves the health route with backend metadata", async () => {
+  it("contract C-HEALTH-1: serves the health route with backend metadata", async () => {
     let requests = 0;
     globalThis.fetch = (async () => { requests++; throw new Error('Health must not call OpenRouter'); }) as unknown as typeof fetch;
     // Deploys pin the build through GIT_COMMIT/GIT_BRANCH. Without them the route spawns git twice, which takes
@@ -140,7 +140,7 @@ describe("createApp", () => {
     expect(payload.error).toContain("missing_speaker_audio:Speaker 1");
   });
 
-  it("rejects drafting rows whose timing is not a number or null before any model call", async () => {
+  it("contract C-HTTP-3: rejects drafting rows whose timing is not a number or null before any model call", async () => {
     let requests = 0;
     globalThis.fetch = (async () => {
       requests += 1;
@@ -356,7 +356,7 @@ describe("createApp", () => {
     }
   });
 
-  it("reconciles an in-flight draft session through the plain generate route without a second model call", async () => {
+  it("contract C-DRAFT-1: reconciles an in-flight draft session through the plain generate route without a second model call", async () => {
     let chatCalls = 0;
     globalThis.fetch = (async (url: string | URL | Request) => {
       const target = String(url);
@@ -436,7 +436,7 @@ describe("createApp", () => {
     expect(chatCalls).toBe(1);
   });
 
-  it("drafts again when a retry reuses the draftSessionId of a failed draft", async () => {
+  it("contract C-DRAFT-1: drafts again when a retry reuses the draftSessionId of a failed draft", async () => {
     let chatCalls = 0;
     globalThis.fetch = (async (url: string | URL | Request) => {
       const target = String(url);
@@ -470,7 +470,7 @@ describe("createApp", () => {
     expect(chatCalls).toBe(2);
   });
 
-  it("keeps long-running draft streams alive while waiting for rows", async () => {
+  it("contract C-DRAFT-3: keeps long-running draft streams alive while waiting for rows", async () => {
     process.env.DRAFT_STREAM_KEEPALIVE_MS = "1";
     globalThis.fetch = (async (url: string | URL | Request) => {
       const target = String(url);
@@ -525,7 +525,7 @@ describe("createApp", () => {
     expect(text).toContain("event: done");
   });
 
-  it("serves the dedicated gold drafting privacy page", async () => {
+  it("contract C-PRIV-1: serves the dedicated gold drafting privacy page", async () => {
     const response = await createApp().handle(new Request("http://localhost/gold-drafting-privacy"));
     const html = await response.text();
 
@@ -604,7 +604,7 @@ describe("createApp", () => {
     }
   });
 
-  it("reports every malformed review request body as a 400 client error", async () => {
+  it("contract C-HTTP-3: reports every malformed review request body as a 400 client error", async () => {
     const app = createApp();
     const session = "/api/review/sessions/00000000-0000-4000-8000-000000000000";
     const state = { actionId: "a", annotations: [], recordings: [], lintErrors: [] };
@@ -612,7 +612,7 @@ describe("createApp", () => {
       ["/api/review/generate", { reviewActionId: "r", original: state, current: state, babelDiff: 5 }, "babelDiff must be an object"],
       ["/api/trpc/transcriptions.submitTranscriptReviewAction", { reviewActionId: "r", original: state, current: state, inputBoxes: 5 }, "inputBoxes must be an object"],
       ["/api/review/generate", { reviewActionId: "r", original: { ...state, annotations: [null] }, current: state }, "original.annotations must be an array"],
-      ["/api/review/sessions", { reviewActionId: "r", original: state, current: { ...state, annotations: [{ id: "a", content: 5, startTimeInSeconds: 0, endTimeInSeconds: 1 }] } }, "current.annotations must be an array"],
+      ["/api/review/sessions", { reviewActionId: "r", original: state, current: { ...state, annotations: [{ id: "a", content: { text: "x" }, startTimeInSeconds: 0, endTimeInSeconds: 1 }] } }, "current.annotations must be an array"],
       ["/api/trpc/transcriptions.submitTranscriptReviewAction", { reviewActionId: "r", original: { ...state, annotations: "x" }, current: state }, "original.annotations must be an array"],
       [`${session}/comments`, { sessionComment: 5 }, "sessionComment must be a string"],
       [`${session}/cards/card-1/template-match`, { templateId: " " }, "templateId must be a non-empty string"],
@@ -839,7 +839,7 @@ describe("createApp", () => {
     }
   });
 
-  it("caps JSON bodies outside drafting so oversized payloads never reach the analytics log", async () => {
+  it("contract C-HTTP-2: caps JSON bodies outside drafting so oversized payloads never reach the analytics log", async () => {
     const logged = spyOn(console, "log").mockImplementation(() => {});
     const directory = mkdtempSync(join(tmpdir(), "review-body-limit-"));
     const previousTemplates = process.env.TEMPLATE_REGISTRY_DIR;
@@ -891,18 +891,46 @@ describe("createApp", () => {
     }
   });
 
-  it("parses JSON bodies of requests served over HTTP, not only through app.handle", async () => {
+  it("contract C-HTTP-1: every JSON route parses JSON bodies of requests served over HTTP, not only through app.handle", async () => {
     // The served parse context lacks fields app.handle provides; a parse hook reading them answered every
-    // JSON request with a bare 400 in production while app.handle tests passed.
+    // JSON request with a bare 400 in production while app.handle tests passed. Routes come from the app's own
+    // route table, so a newly added body-parsing route is covered without editing this test.
+    globalThis.fetch = (async () => { throw new Error("C-HTTP-1 probes must not call OpenRouter"); }) as unknown as typeof fetch;
+    const directory = mkdtempSync(join(tmpdir(), "served-json-"));
+    const previous = { sessionsDir: config.reviewSessionsDir, templates: process.env.TEMPLATE_REGISTRY_DIR };
+    config.reviewSessionsDir = join(directory, "sessions");
+    process.env.TEMPLATE_REGISTRY_DIR = join(directory, "templates");
+    resetTemplateRegistryCache();
     const app = createApp().listen({ port: 0, hostname: "127.0.0.1" });
     try {
-      const response = await originalFetch(`http://127.0.0.1:${app.server!.port}/api/review/generate`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
-      });
-      expect(response.status).toBe(400);
-      expect(await response.json()).toEqual({ error: "reviewActionId is required." });
+      const bodyRoutes = app.routes.filter((route) => ["POST", "PUT", "PATCH", "DELETE"].includes(route.method));
+      expect(bodyRoutes.map((route) => route.path)).toContain("/api/review/generate");
+      const answers: Array<{ route: string; status: number; answer: unknown }> = [];
+      for (const route of bodyRoutes) {
+        const path = route.path.replace(/:[^/]+/g, "contract-probe").replace(/\*/g, "contract-probe");
+        const response = await originalFetch(`http://127.0.0.1:${app.server!.port}${path}`, {
+          method: route.method, headers: { "Content-Type": "application/json" }, body: "{}"
+        });
+        const text = await response.text();
+        let answer: unknown;
+        try { answer = JSON.parse(text); } catch { answer = `non-JSON: ${text.slice(0, 80)}`; }
+        answers.push({ route: `${route.method} ${route.path}`, status: response.status, answer });
+      }
+      // A route that parsed the body answers from its handler with JSON; a failed parse is Elysia's bare
+      // non-JSON 400. Routes may still reject the empty probe body, but only with their own `{ error }` message.
+      const parseFailures = answers.filter(({ status, answer }) =>
+        typeof answer !== "object" || answer === null
+        || (status === 400 && !("error" in answer && typeof answer.error === "string" && answer.error.length > 0)));
+      expect(parseFailures).toEqual([]);
+      expect(answers.find(({ route }) => route === "POST /api/review/generate"))
+        .toEqual({ route: "POST /api/review/generate", status: 400, answer: { error: "reviewActionId is required." } });
     } finally {
       app.stop();
+      config.reviewSessionsDir = previous.sessionsDir;
+      if (previous.templates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR;
+      else process.env.TEMPLATE_REGISTRY_DIR = previous.templates;
+      resetTemplateRegistryCache();
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 });

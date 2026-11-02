@@ -140,7 +140,7 @@ describe("review classifier decisions", () => {
     });
   }
 
-  it("does not retry or fall back after an HTTP failure", async () => {
+  it("contract C-PAID-1: does not retry or fall back after an HTTP failure", async () => {
     let calls = 0;
     globalThis.fetch = Object.assign(async () => { calls++; return new Response("Unavailable", { status: 503 }); }, { preconnect: globalThis.fetch.preconnect });
     await expect(sendToOpenRouter(args([change(1)]))).rejects.toThrow("No automatic paid retry");

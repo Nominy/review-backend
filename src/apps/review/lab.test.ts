@@ -89,7 +89,7 @@ it('reports Lab replays of unknown or ungradable history tasks as client errors,
   const unknown = await replay({ historyId: '99', kind: 'grader', systemPrompt: 'rule', previewOnly: true });
   expect({ status: unknown.status, error: (await unknown.json()).error }).toEqual({ status: 404, error: 'History entry not found.' });
 });
-it('protects recent history, prompt mutation and replay with Lab authentication', async () => {
+it('contract C-AUTH-1: protects recent history, prompt mutation and replay with Lab authentication', async () => {
   const app = createApp();
   for (const [path, method] of [['guidelines', 'GET'], ['recent', 'GET'], ['pin', 'POST'], ['prompts', 'GET'], ['prompts', 'POST'], ['replay', 'POST']]) {
     const response = await app.handle(new Request(`http://localhost/api/templates-lab/${path}`, { method }));
@@ -102,7 +102,7 @@ it('protects recent history, prompt mutation and replay with Lab authentication'
   expect(response.status).toBe(200);
   expect((await response.json()).items).toHaveLength(1);
 });
-it('never lets other origins read Lab responses with the browser\'s cached Basic credentials', async () => {
+it('contract C-CORS-1: never lets other origins read Lab responses with the browser\'s cached Basic credentials', async () => {
   config.corsOrigin = true;
   const app = createApp();
   const headers = { Origin: 'https://attacker.example', Authorization: `Basic ${btoa('lab:test')}` };
@@ -221,7 +221,7 @@ it('holds pinned snapshots outside the ten-task queue and restores chronological
   expect((await listLabTasks()).pinned).toHaveLength(0);
 });
 
-it('blocks every unkeyed model route even when a server key exists, while allowing prompt previews', async () => {
+it('contract C-KEY-1: blocks every unkeyed model route even when a server key exists, while allowing prompt previews', async () => {
   const previousKey = config.openRouterApiKey;
   const previousFetch = globalThis.fetch;
   let calls = 0;

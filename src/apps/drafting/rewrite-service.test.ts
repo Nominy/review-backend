@@ -38,7 +38,7 @@ const baseRequest: GenerateDraftRequest = {
 };
 
 describe("generateDraft", () => {
-  test("keeps row count and row ids aligned with the input contract", async () => {
+  test("contract C-DRAFT-2: keeps row count and row ids aligned with the input contract", async () => {
     const response = await generateDraft(baseRequest, {
       rewriteRow: async (context: RowRewriteContext) => context.currentRow.text.toUpperCase()
     });
@@ -48,7 +48,7 @@ describe("generateDraft", () => {
     expect(response.summary.totalRows).toBe(2);
   });
 
-  test("falls back only for the failing row and continues the transcript", async () => {
+  test("contract C-DRAFT-2: falls back only for the failing row and continues the transcript", async () => {
     const response = await generateDraft(baseRequest, {
       rewriteRow: async (context: RowRewriteContext) =>
         context.currentRow.rowId === "r1" ? "" : `${context.currentRow.text}.`
@@ -257,7 +257,7 @@ describe("generateDraft", () => {
     ]);
   });
 
-  test("keeps final draft rows in input order even when responses finish out of order", async () => {
+  test("contract C-DRAFT-2: keeps final draft rows in input order even when responses finish out of order", async () => {
     const completionOrder: string[] = [];
 
     const response = await generateDraft(baseRequest, {
@@ -686,7 +686,7 @@ describe("generateDraft", () => {
     expect("reasoning" in postedBody).toBe(false);
   });
 
-  test("passes matching speaker-lane audio clips into the normal row rewrite context", async () => {
+  test("contract C-LANES-1: passes matching speaker-lane audio clips into the normal row rewrite context", async () => {
     const audioTracks: AudioCueAudioTrackInput[] = [
       {
         trackId: "lane-1",

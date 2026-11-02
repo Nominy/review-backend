@@ -98,7 +98,7 @@ describe('grading output and request contract', () => {
     expect(() => gradesFromDecisions(foreign, packet)).toThrow();
     expect(() => gradesFromDecisions({ ...choices(), Foreign: '1' }, packet)).toThrow();
   });
-  it('offers only capped scores and returns every category with deterministic notes and evidence', async () => {
+  it('contract C-GRADE-1: offers only capped scores and returns every category with deterministic notes and evidence', async () => {
     let calls = 0;
     const result = await generateGrades(pair, async request => {
       calls++;
@@ -143,7 +143,7 @@ describe('grading output and request contract', () => {
       ...decisionResult(), choices: { ...choices(), 'Punctuation & Formatting': '3' }
     }))).rejects.toThrow('score cap');
   });
-  it('does not fabricate grades or repair incomplete decisions', async () => {
+  it('contract C-GRADE-1: does not fabricate grades or repair incomplete decisions', async () => {
     let calls = 0;
     await expect(generateGrades(pair, async () => { calls++; return { ...decisionResult(), choices: {} }; })).rejects.toThrow();
     expect(calls).toBe(1);
@@ -200,7 +200,7 @@ describe('grading output and request contract', () => {
       expect(requests).toEqual(['https://openrouter.ai/api/alpha/decisions']);
     } finally { globalThis.fetch = originalFetch; config.openRouterApiKey = originalKey; }
   });
-  it('makes exactly one POST when decisions are incomplete or exceed offered caps', async () => {
+  it('contract C-PAID-1: makes exactly one POST when decisions are incomplete or exceed offered caps', async () => {
     const originalFetch = globalThis.fetch;
     try {
       for (const payload of [{ answers: {} }, answers('3')]) {

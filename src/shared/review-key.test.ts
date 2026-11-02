@@ -4,7 +4,7 @@ import { config } from '../config';
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
-it('keeps a supplied key request-local and never substitutes the server key', () => {
+it('contract C-KEY-1: keeps a supplied key request-local and never substitutes the server key', () => {
   const original = config.openRouterApiKey;
   expect(requestApiKey({ 'x-openrouter-key': 'key-a' })).toBe('key-a');
   expect(requestApiKey({ 'x-openrouter-key': 'key-b' })).toBe('key-b');

@@ -23,7 +23,7 @@ test('decisions use typed questions and preserve the returned choice without cha
   expect(calls).toBe(1);
 });
 
-test('incomplete or foreign decision answers reject instead of silently losing findings', async () => {
+test('contract C-PAID-1: incomplete or foreign decision answers reject instead of silently losing findings', async () => {
   for (const answers of [{}, { change_7: { type: 'choice', choice: 'foreign' } },
     { change_7: { type: 'text', choice: 'none' } }, { change_8: { type: 'choice', choice: 'none' } },
     { change_7: { type: 'choice', choice: 'none' }, extra: { type: 'choice', choice: 'none' } }]) {
@@ -34,7 +34,7 @@ test('incomplete or foreign decision answers reject instead of silently losing f
   }
 });
 
-test('provider HTTP failure and uncertain transport outcomes do not issue another paid request', async () => {
+test('contract C-PAID-1: provider HTTP failure and uncertain transport outcomes do not issue another paid request', async () => {
   let calls = 0;
   globalThis.fetch = Object.assign(async () => { calls++; return new Response('secret upstream data', { status: 503 }); }, { preconnect: originalFetch.preconnect });
   await expect(requestOpenRouterDecisions(input)).rejects.toThrow('HTTP 503');

@@ -34,6 +34,8 @@ PowerShell: use `Copy-Item .env.runtime.example .env.runtime` instead of `cp`. T
 
 ## Checks
 
+`CONTRACTS.md` lists the user-facing rules this backend guarantees and the `contract …` tests that guard them; see `AGENTS.md` before changing either.
+
 ```sh
 bun run typecheck
 bun run test

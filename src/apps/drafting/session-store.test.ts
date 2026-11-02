@@ -21,7 +21,7 @@ afterEach(() => {
 });
 
 describe("draft session store", () => {
-  test("never evicts a draft that is still running and expires it 30 minutes after it settles", async () => {
+  test("contract C-DRAFT-1: never evicts a draft that is still running and expires it 30 minutes after it settles", async () => {
     let now = 1_000_000;
     const clock = spyOn(Date, "now").mockImplementation(() => now);
     try {

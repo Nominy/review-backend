@@ -8,7 +8,7 @@ import { assertCommunityFeed, COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH, loadCo
 const feed = () => JSON.parse(readFileSync(COMMUNITY_FEED_PATH, "utf8"));
 
 describe("community feed", () => {
-  it("checked-in content passes validation", () => {
+  it("contract C-FEED-1: checked-in content passes validation", () => {
     expect(() => assertCommunityFeed(feed())).not.toThrow();
   });
 
@@ -50,7 +50,7 @@ describe("community feed", () => {
     }
   });
 
-  it("serves the feed with dashboard CORS and a 5-minute cache", async () => {
+  it("contract C-FEED-1: serves the feed with dashboard CORS and a 5-minute cache", async () => {
     const response = await createApp().handle(
       new Request("http://localhost/community/feed.json", { headers: { Origin: COMMUNITY_FEED_ORIGIN } })
     );
@@ -62,7 +62,7 @@ describe("community feed", () => {
     expect(await response.json()).toEqual(feed());
   });
 
-  it("answers the preflight for the dashboard", async () => {
+  it("contract C-FEED-1: answers the preflight for the dashboard", async () => {
     const response = await createApp().handle(
       new Request("http://localhost/community/feed.json", {
         method: "OPTIONS",
@@ -72,5 +72,20 @@ describe("community feed", () => {
     expect(response.status).toBeLessThan(300);
     expect(response.headers.get("access-control-allow-origin")).toBe(COMMUNITY_FEED_ORIGIN);
     expect(response.headers.get("access-control-allow-methods")).toContain("GET");
+  });
+
+  it("contract C-FEED-2: every mention of background Draft text warns about GPU load and stutter and says it is off by default", () => {
+    // Gold 0.4.2 turned background Draft text on by default and Babel stuttered on weak GPUs; Gold 0.4.4 made it
+    // opt-in. The feed must never advertise the setting without that warning.
+    const content = feed();
+    const entries: string[] = ["updates", "posts", "demos", "videos"].flatMap((section) =>
+      content[section].map((entry: unknown) => JSON.stringify(entry)));
+    const mentions = entries.filter((text) => text.includes("Prepare Draft text in the background"));
+    expect(mentions.length).toBeGreaterThan(0);
+    for (const text of mentions) {
+      expect(text).toContain("видеокарт");
+      expect(text).toContain("подтормажива");
+    }
+    expect(mentions.some((text) => text.includes("выключена по умолчанию"))).toBe(true);
   });
 });

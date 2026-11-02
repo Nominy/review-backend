@@ -105,7 +105,7 @@ describe("audio cue slicing", () => {
     expect(args).not.toContain("past-end.wav");
   });
 
-  test("matches speaker lanes whose names differ only in non-Russian letters", () => {
+  test("contract C-LANES-1: matches speaker lanes whose names differ only in non-Russian letters", () => {
     const lane = (trackId: string, trackLabel: string): AudioCueAudioTrackInput => ({
       trackId,
       trackLabel,
@@ -140,7 +140,7 @@ describe("audio cue slicing", () => {
     }
   }, 30_000);
 
-  test("kills an audio tool that never exits and reports the timeout", async () => {
+  test("contract C-DRAFT-4: kills an audio tool that never exits and reports the timeout", async () => {
     process.env.DRAFT_AUDIO_TOOL_TIMEOUT_MS = "50";
     const name = path.parse(process.execPath).name;
     // The runtime itself stands in for a hung ffmpeg. Without the kill this never settles and the test times out.
