@@ -30,3 +30,6 @@ data/
 !src/apps/community/data/
 !src/apps/community/data/feed.json
 /templates
+
+# Local run logs and status artifacts
+/.artifacts/
