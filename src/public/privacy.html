@@ -131,9 +131,9 @@
         <p class="lede">
           Babel Review Helper is a browser extension used to support reviewers working in the Babel
           dashboard. This page explains what review-related data is processed, how it is used, and
-          what is disabled by default in the Chrome Web Store release.
+          what is sent and kept.
         </p>
-        <div class="meta">Last updated: 2026-11-02</div>
+        <div class="meta">Last updated: 2026-11-19</div>
       </section>
 
       <section class="section">
@@ -154,6 +154,13 @@
           <li>save reviewer comments during an interactive session</li>
           <li>finalize a review and return feedback for application inside Babel</li>
         </ul>
+        <p>
+          When you submit a review in a hosted workflow, the extension also sends that task to the
+          backend: the original and reviewed transcripts, Babel's diff, the review form fields
+          (grades and comments), the AI review result if one was generated, and request metadata
+          (time, status, duration, workflow mode). This happens for every submitted review, whether
+          or not you used the AI review. Local D1 preview sends none of this.
+        </p>
         <p>
           The Chrome Web Store release build is locked to the production backend at
           <strong>https://reviewgen.ovh</strong>.
@@ -180,10 +187,10 @@
       <section class="section">
         <h2>Logging and retention</h2>
         <p>
-          Backend analytics logging and raw review text-pair logging are disabled by default in the
-          Chrome Web Store release configuration. When disabled, the backend does not retain those
-          optional analytics records. Operational session data may still be stored as required for
-          the interactive review workflow.
+          The backend logs review analytics records, including original and reviewed transcript
+          text, for review requests and for submitted reviews. These records support review history
+          browsing. Operational session data is also stored as required for the interactive review
+          workflow.
         </p>
       </section>
 
