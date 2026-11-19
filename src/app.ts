@@ -6,6 +6,7 @@ import { registerDraftingRoutes } from "./apps/drafting/routes";
 import { registerReviewRoutes } from "./apps/review/routes";
 import { registerGradingRoutes } from "./apps/grading/routes";
 import { registerCommunityRoutes } from "./apps/community/feed";
+import { registerLoadingTipsRoutes } from "./apps/community/loading-tips";
 import { HELPER_DIAGNOSTICS_MAX_BYTES, HELPER_DIAGNOSTICS_PATH, HelperDiagnosticsStore, ReportRateLimiter } from "./apps/ops/helper-diagnostics";
 import { RouteStats, SMOKE_HEADER } from "./apps/ops/route-stats";
 import { helperDiagnosticsCors, registerOpsRoutes } from "./apps/ops/routes";
@@ -127,6 +128,7 @@ export function createApp(options: AppOptions = {}): CreatedApp {
   registerDraftingRoutes(app);
   registerBrokerRoutes(app);
   registerCommunityRoutes(app);
+  registerLoadingTipsRoutes(app);
   registerOpsRoutes(app, {
     stats: routeStats,
     diagnostics: new HelperDiagnosticsStore(opsDataDir, config.helperDiagnosticsRetentionDays, now),

@@ -4,7 +4,7 @@
 //   node scripts/prod-smoke.mjs [--base https://reviewgen.ovh] [--expect-commit <sha>] [--wait-seconds 90]
 //
 // Checks: /health (and its build commit when --expect-commit is given; polled until it matches or the wait
-// ends), the Community feed, review generate + grade with a Babel-shaped body that includes a JSON-number
+// ends), the Community feed and loading tips, review generate + grade with a Babel-shaped body that includes a JSON-number
 // segment content and a fake OpenRouter key (must reach OpenRouter's auth rejection, never a 400), draft
 // generate validation, and the Helper diagnostics preflight + POST from the extension origin.
 // Every request carries X-Babel-Prod-Smoke: 1, so the backend's route counters keep smoke traffic apart.
@@ -123,6 +123,13 @@ await check("community feed", async () => {
   const response = await request("/community/feed.json", { headers: { Origin: "https://dashboard.babel.audio" } });
   expect(response.status === 200 && response.json && typeof response.json === "object", `feed: ${describe(response)}`);
   return `HTTP 200, ${response.text.length} bytes`;
+});
+
+await check("loading tips", async () => {
+  const response = await request("/community/loading-tips.json", { headers: { Origin: "https://dashboard.babel.audio" } });
+  expect(response.status === 200 && response.json?.schema === "babel-loading-tips-v1"
+    && Array.isArray(response.json.tips) && response.json.tips.length > 0, `loading tips: ${describe(response)}`);
+  return `HTTP 200, ${response.json.tips.length} tips`;
 });
 
 await check("review generate (numeric content, fake key)", () => reachesOpenRouterAuth("/api/review/generate"));

@@ -347,10 +347,10 @@
       .join("");
   }
 
-  /** GETs `path`, or POSTs `body` as JSON; resolves with the JSON payload or throws the server's error with its status. */
-  async function request(path, body) {
-    const response = await fetch(path, body === undefined ? undefined : {
-      method: "POST",
+  /** GETs `path`, or sends `body` as JSON (POST unless `method` says otherwise); resolves with the JSON payload or throws the server's error with its status. */
+  async function request(path, body, method = body === undefined ? "GET" : "POST") {
+    const response = await fetch(path, body === undefined ? { method } : {
+      method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body)
     });

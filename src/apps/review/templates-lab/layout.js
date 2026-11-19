@@ -17,9 +17,9 @@
 
   function announce(text) { $('layoutAnnouncement').textContent = text; }
   function setSection(section, updateHash = true) {
-    const active = section === 'templates' ? 'templates' : 'dashboard';
-    $('dashboardSection').hidden = active !== 'dashboard';
-    $('templatesSection').hidden = active !== 'templates';
+    const sections = { dashboard: 'dashboardSection', templates: 'templatesSection', tips: 'tipsSection' };
+    const active = Object.hasOwn(sections, section) ? section : 'dashboard';
+    for (const [name, id] of Object.entries(sections)) $(id).hidden = name !== active;
     document.querySelectorAll('[data-section]').forEach(button => {
       if (button.dataset.section === active) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');

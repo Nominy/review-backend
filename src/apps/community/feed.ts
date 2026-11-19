@@ -38,7 +38,7 @@ function assertOptionalText(item: Record<string, unknown>, key: string, path: st
   if (item[key] !== undefined) assertText(item[key], `${path}.${key}`);
 }
 
-function assertDate(value: unknown, path: string): void {
+export function assertDate(value: unknown, path: string): void {
   assertText(value, path);
   if (Number.isNaN(Date.parse(value as string))) {
     throw new Error(`${path} must be an ISO date.`);
@@ -58,7 +58,7 @@ function assertHttpsUrl(value: unknown, path: string): void {
   }
 }
 
-function assertOneOf(value: unknown, allowed: readonly string[], path: string): void {
+export function assertOneOf(value: unknown, allowed: readonly string[], path: string): void {
   if (typeof value !== "string" || !allowed.includes(value)) {
     throw new Error(`${path} must be one of ${allowed.join(", ")}.`);
   }
@@ -159,7 +159,8 @@ export function loadCommunityFeed(path = COMMUNITY_FEED_PATH): string {
   return JSON.stringify(parsed);
 }
 
-const FEED_HEADERS = {
+/** Shared by every `/community/*` document the dashboard reads. */
+export const FEED_HEADERS = {
   "Access-Control-Allow-Origin": COMMUNITY_FEED_ORIGIN,
   "Access-Control-Allow-Methods": "GET, OPTIONS",
   Vary: "Origin",

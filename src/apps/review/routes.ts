@@ -19,6 +19,7 @@ import {
 import { searchTemplates } from "./template-search";
 import { config } from "../../config";
 import { getLabTask, listLabTasks, setLabTaskPin } from "./lab-pins";
+import { currentLoadingTips, restoreBuiltInLoadingTips, saveLoadingTips } from "../community/loading-tips";
 import { listReviewHistory, toEventType } from "./history";
 import { labPromptSettings, replayLabTask } from "./lab-service";
 import { savePromptSettings, validatePromptSettings } from "../../shared/prompt-settings";
@@ -73,7 +74,8 @@ const TEMPLATES_LAB_FILES: Record<string, string> = {
   "/templates-lab/styles.css": "styles.css",
   "/templates-lab/app.js": "app.js",
   "/templates-lab/workspace.js": "workspace.js",
-  "/templates-lab/layout.js": "layout.js"
+  "/templates-lab/layout.js": "layout.js",
+  "/templates-lab/tips.js": "tips.js"
 };
 
 function assertPrepareBody(body: unknown): asserts body is PrepareBody {
@@ -265,6 +267,12 @@ export function registerReviewRoutes(app: AnyElysia): AnyElysia {
   ).post('/api/templates-lab/replay', ({ headers, body, set }) =>
     labApi(headers, set, (error) => getErrorStatus(error, isUnknownHistoryError(error) ? 404 : 502), () =>
       replayLabTask(body, isObject(body) && body.previewOnly === true ? '' : requestApiKey(headers), requestModel(headers)))
+  ).get('/api/templates-lab/loading-tips', ({ headers, set }) =>
+    labApi(headers, set, () => 500, currentLoadingTips)
+  ).put('/api/templates-lab/loading-tips', ({ headers, body, set }) =>
+    labApi(headers, set, getErrorStatus, () => saveLoadingTips(body))
+  ).delete('/api/templates-lab/loading-tips', ({ headers, set }) =>
+    labApi(headers, set, () => 500, restoreBuiltInLoadingTips)
   );
   for (const [path, file] of Object.entries(TEMPLATES_LAB_FILES)) app.get(path, ({ headers, set }) => {
     const blocked = requireTemplatesLabAccess(headers.authorization, set);

@@ -11,7 +11,7 @@
   <div class="shell">
     <header class="app-bar">
       <a class="brand" href="#dashboard" aria-label="Babel Template Lab dashboard"><span class="brand-mark" aria-hidden="true">b.</span><span>Babel <span class="brand-divider">/</span> <strong>Template Lab</strong></span></a>
-      <nav class="section-tabs" aria-label="Lab sections"><button type="button" class="secondary" data-section="dashboard" aria-current="page">Dashboard</button><button type="button" class="secondary" data-section="templates">Templates</button></nav>
+      <nav class="section-tabs" aria-label="Lab sections"><button type="button" class="secondary" data-section="dashboard" aria-current="page">Dashboard</button><button type="button" class="secondary" data-section="templates">Templates</button><button type="button" class="secondary" data-section="tips">Loading tips</button></nav>
       <div class="app-actions"><button type="button" class="secondary quiet-button" data-open-guidelines>Rules &amp; guide</button><button type="button" class="secondary quiet-button" data-open-settings><span aria-hidden="true">⚙</span> Settings</button></div>
     </header>
     <main class="page-content">
@@ -154,6 +154,18 @@
     </details>
     </section>
     </section>
+    <section id="tipsSection" hidden aria-labelledby="tipsTitle">
+      <div class="page-heading"><div><p class="eyebrow">Babel Helper</p><h1 id="tipsTitle">Loading tips</h1><p class="sub">These lines show under Babel’s loading animation in Babel Helper, one line per tip.</p></div></div>
+      <section class="panel stack">
+        <label><span>Tips (Совет) <span class="count-badge" id="tipsCountTip">0 lines</span></span><textarea id="tipsTextTip" rows="12" wrap="off" spellcheck="false"></textarea></label>
+        <label><span>History (История) <span class="count-badge" id="tipsCountHistory">0 lines</span></span><textarea id="tipsTextHistory" rows="12" wrap="off" spellcheck="false"></textarea></label>
+        <label><span>Facts (Факт) <span class="count-badge" id="tipsCountFact">0 lines</span></span><textarea id="tipsTextFact" rows="12" wrap="off" spellcheck="false"></textarea></label>
+        <label><span>Humour (Юмор) <span class="count-badge" id="tipsCountHumour">0 lines</span></span><textarea id="tipsTextHumour" rows="12" wrap="off" spellcheck="false"></textarea></label>
+        <p class="panel-sub"><code>{action.id}</code> is replaced by the user’s own shortcut, for example <code>{focus.toggle}</code>. A tip that names a disabled or unknown action is not shown.</p>
+        <div class="form-actions"><button id="saveTipsBtn" type="button" disabled>Save</button><button id="restoreTipsBtn" type="button" class="secondary" disabled>Restore built-in</button><span id="tipsState" class="panel-sub" role="status">Loading…</span></div>
+        <p id="tipsError" class="status error" role="alert" hidden></p>
+      </section>
+    </section>
     </main>
   </div>
 
@@ -186,6 +198,7 @@
 
   <script type="module" src="/templates-lab/shared-ui.js"></script>
   <script src="/templates-lab/app.js"></script>
+  <script src="/templates-lab/tips.js"></script>
   <script src="/templates-lab/layout.js"></script>
   <script src="/templates-lab/workspace.js"></script>
 </body>
