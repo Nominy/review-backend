@@ -12,6 +12,8 @@ import { RouteStats, SMOKE_HEADER } from "./apps/ops/route-stats";
 import { helperRouteCors, registerOpsRoutes } from "./apps/ops/routes";
 import { AppealDailyLimiter, HELPER_APPEAL_MAX_BYTES, HELPER_APPEAL_PATH } from "./apps/helper/appeal";
 import { invalidAppealBody, registerHelperAppealRoutes } from "./apps/helper/routes";
+import { HELPER_LOOKUP_MAX_BYTES, HELPER_LOOKUP_PATH } from "./apps/helper/lookup";
+import { helperLookupRouteOptions, registerHelperLookupRoutes, type HelperLookupOverrides } from "./apps/helper/lookup-routes";
 import { config } from "./config";
 import { getBuildInfo } from "./build-info";
 import { BACKEND_VERSION } from "./version";
@@ -29,7 +31,8 @@ type AnyElysia = Elysia<any, any, any, any, any, any, any>;
 export const MAX_JSON_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
 const JSON_BODY_LIMITS: Record<string, number> = {
   [HELPER_DIAGNOSTICS_PATH]: HELPER_DIAGNOSTICS_MAX_BYTES,
-  [HELPER_APPEAL_PATH]: HELPER_APPEAL_MAX_BYTES
+  [HELPER_APPEAL_PATH]: HELPER_APPEAL_MAX_BYTES,
+  [HELPER_LOOKUP_PATH]: HELPER_LOOKUP_MAX_BYTES
 };
 const AUDIO_UPLOAD_ROUTE_PREFIXES = ["/api/draft/", "/api/broker/"];
 
@@ -56,8 +59,10 @@ export type AppOptions = {
   opsDataDir?: string;
   /** Bearer token of the ops read routes; defaults to `OPS_WATCH_TOKEN`. */
   opsWatchToken?: string;
-  /** Server-paid OpenRouter key of the Helper appeal route; defaults to `HELPER_APPEAL_OPENROUTER_API_KEY`. */
+  /** Server-paid OpenRouter key of the Helper appeal and lookup routes; defaults to `HELPER_APPEAL_OPENROUTER_API_KEY`. */
   helperAppealApiKey?: string;
+  /** Outside calls and settings of the Helper lookup route; defaults are the network, `HELPER_RULES_BASE_URL` and `HELPER_LOOKUP_MODEL`. */
+  helperLookup?: HelperLookupOverrides;
   /** Merge hourly route counters into the data dir (the served process); tests keep them in memory. */
   persistRouteStats?: boolean;
   now?: () => number;
@@ -72,7 +77,7 @@ export function createApp(options: AppOptions = {}): CreatedApp {
   // Requests the framework answered itself (parse, validation, not found, uncaught errors): "bare" responses.
   const frameworkAnswered = new WeakSet<Request>();
   const app = new Elysia()
-    .onRequest(helperRouteCors([HELPER_DIAGNOSTICS_PATH, HELPER_APPEAL_PATH]))
+    .onRequest(helperRouteCors([HELPER_DIAGNOSTICS_PATH, HELPER_APPEAL_PATH, HELPER_LOOKUP_PATH]))
     .use(
       cors({
         origin: config.corsOrigin,
@@ -96,8 +101,8 @@ export function createApp(options: AppOptions = {}): CreatedApp {
       return readBoundedJson(request, JSON_BODY_LIMITS[path] ?? MAX_JSON_REQUEST_BODY_BYTES);
     })
     .onError(({ code, error, request, set }) => {
-      if (code === "PARSE" && new URL(request.url).pathname === HELPER_APPEAL_PATH) {
-        // Malformed or oversized JSON gets this route's own documented 400, not a bare one or a 413.
+      if (code === "PARSE" && [HELPER_APPEAL_PATH, HELPER_LOOKUP_PATH].includes(new URL(request.url).pathname)) {
+        // Malformed or oversized JSON gets these routes' own documented 400, not a bare one or a 413.
         set.status = 400;
         return invalidAppealBody("body");
       }
@@ -153,6 +158,10 @@ export function createApp(options: AppOptions = {}): CreatedApp {
     limiter: new AppealDailyLimiter(),
     now
   });
+  registerHelperLookupRoutes(
+    app,
+    helperLookupRouteOptions(options.helperAppealApiKey ?? config.helperAppealOpenRouterApiKey, now, options.helperLookup)
+  );
 
   return Object.assign(app as AnyElysia, { routeStats });
 }

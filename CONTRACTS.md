@@ -164,3 +164,40 @@ Why: Helper calls the route from `chrome-extension://dldjgploldmldipplklepcpjdjh
 Guarded by:
 - `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-3: answers the Helper extension origin's preflight exactly like the diagnostics route`
 - `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-3: request text, keys and install ids are never logged`
+
+## C-LOOKUP-1 — A lookup streams each source's answer when it arrives and always ends with `done`
+`POST /api/helper/lookup` answers a valid request as server-sent events, one `data: <json>` line each. Speller (`spelling`), Wikipedia (`names`) and the project rules (`rules`) are asked together and each event is sent when its source answers, in whatever order. A source that fails or exceeds its 1.5 s timeout sends `error` naming the `source`, and the others still arrive; without `HELPER_RULES_BASE_URL` the rules source reports `unconfigured`. The model's sentence (`answer` deltas) is requested when Speller and the rules search have settled or 400 ms after the request, whichever is first, with what has arrived, and never waits for Wikipedia. `done` with `remaining` is always the last event.
+Why: a transcriber looks a word up in the middle of typing and needs the first useful line in about 300 ms; one slow or failed source must not hold back or lose the others.
+Guarded by:
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-1: each source's event is sent when that source answers, in whatever order they answer, and done is last`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-1: the model is asked 400 ms after the request when a source is slow, with what has arrived, and never waits for Wikipedia`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-1: a source that fails or times out sends its error event, the others still arrive, and done stays last`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-1: without a rules address the rules source reports unconfigured and the rest works`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-1: a served lookup streams the spelling, the names, the project rule and the model's sentence as events, done last`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-1: without HELPER_RULES_BASE_URL a served lookup reports the rules as unconfigured and still answers`
+
+## C-LOOKUP-2 — Lookups spend the appeal route's server key, within their own fixed limits
+By the owner's decision `POST /api/helper/lookup` is paid for by the server with the appeal route's `HELPER_APPEAL_OPENROUTER_API_KEY`: with this route there are two server-paid routes, where C-APPEAL-2 names one. It never uses `OPENROUTER_API_KEY` and answers 503 `unconfigured` without the key. Each lookup makes at most one model call, with no retry: a failed call is an `error` event with `source: "model"`. A malformed body is 400 `invalid` naming the field, as plain JSON, before any outside call. An install gets 300 lookups and a client address 1500 per UTC day, counted apart from appeal requests, then 429 `limit` with `retryAfterSeconds`.
+Why: every Helper user gets the lookup without an OpenRouter key of their own; the route is public and unauthenticated, so what it can spend must stay bounded.
+Guarded by:
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-2: a malformed body is answered 400 naming the field, as plain JSON, before any outside call and without using up the limit`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-2: the 301st lookup of an install in a UTC day is refused with 429, and an address stops at 1500`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-2: without the appeal route's server key the lookup answers 503 and makes no outside call`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-2: a failed model call is one request, never retried, reported as an error event and still counted`
+
+## C-LOOKUP-3 — The lookup finds the project rule despite ё, word form and misspelling, from rules kept in memory
+The rules search ignores case, е/ё and hyphens (`все-таки`, `всетаки` and `все таки` find the rule that fixes `всё-таки`), matches word stems, and finds a rule word from a selection one edit away (words of 5 or more letters) or two edits away (8 or more); an unrelated word finds nothing. It returns at most 3 rules, a rule that names the word itself above one that shares its stem, each with the line or sentence around the match (at most 300 characters, markdown removed). The rules are read from the wiki once, kept in memory and refreshed in the background at most every 5 minutes by the index ETag; a lookup never waits for a refresh.
+Why: transcribers select words as they typed them, often misspelled or without ё, and the project's own rule is the answer they need first; the wiki must not slow a lookup down.
+Guarded by:
+- `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: все-таки finds the rule that fixes всё-таки, however the selection spells it`
+- `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: a selection one or two edits away from a word in the rules finds that rule`
+- `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: an unrelated word finds nothing, and short words are never taken for misspellings`
+- `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: a rule that names the word itself ranks above one that shares its stem`
+- `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: loads the index and every rule body once, then refreshes by ETag at most every five minutes without making a request wait`
+
+## C-LOOKUP-4 — Helper can look words up from its extension; what leaves the server is fixed, and nothing of a request is logged
+The lookup route answers the Helper extension origin's (and the dashboard's) preflight and POST exactly like the appeal route, without credentials. The selected text goes to Yandex Speller and to Russian Wikipedia; the selection, its context and the matched rule text go to the model provider (OpenRouter); the install id and the client address go to no outside service, and the rules wiki receives nothing of a request. The selection, its context, the install id and the client address are never written to logs or to disk.
+Why: Helper calls the route from `chrome-extension://dldjgploldmldipplklepcpjdjhehald`; selections and their context are annotators' transcript text, which this server must not collect and may send only where the lookup needs it.
+Guarded by:
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-4: answers the Helper extension origin's preflight exactly like the appeal route`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-4: only the selection goes to Speller and Wikipedia, the context only to the model, the wiki gets nothing of a request, and nothing is logged`

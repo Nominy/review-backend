@@ -23,8 +23,11 @@ export const config = {
   openRouterApiKey: optionalEnv("OPENROUTER_API_KEY", ""),
   openRouterModel: optionalEnv("OPENROUTER_MODEL", "google/gemini-3.7-flash"),
   reviewDecisionModel: optionalEnv("REVIEW_DECISION_MODEL", DEFAULT_REVIEW_DECISION_MODEL),
-  /** Server-paid key of `POST /api/helper/appeal/suggest` only; unset disables that route (503). Never a fallback elsewhere. */
+  /** Server-paid key of `POST /api/helper/appeal/suggest` and `POST /api/helper/lookup` only; unset disables both (503). Never a fallback elsewhere. */
   helperAppealOpenRouterApiKey: optionalEnv("HELPER_APPEAL_OPENROUTER_API_KEY", ""),
+  /** Loopback address of the rules wiki that `POST /api/helper/lookup` searches; unset leaves lookups without project rules. */
+  helperRulesBaseUrl: optionalEnv("HELPER_RULES_BASE_URL", ""),
+  helperLookupModel: optionalEnv("HELPER_LOOKUP_MODEL", "anthropic/claude-haiku-5.5"),
   analyticsLogPath: optionalEnv("ANALYTICS_LOG_PATH", "logs/pm2/review-backend.out.log"),
   reviewSessionsDir: optionalEnv("REVIEW_SESSIONS_DIR", "data/review-sessions"),
   reviewSessionRetentionDays: positiveIntegerEnv("REVIEW_SESSION_RETENTION_DAYS", 90),

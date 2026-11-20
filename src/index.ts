@@ -1,6 +1,7 @@
 import { createApp } from "./app";
 import { config } from "./config";
-const app = createApp({ persistRouteStats: true });
+// The served process loads the project rules for Helper lookups at start, not on the first lookup.
+const app = createApp({ persistRouteStats: true, helperLookup: { warmRules: true } });
 const ROUTE_STATS_FLUSH_MS = 60_000;
 
 function flushRouteStats(): void {
