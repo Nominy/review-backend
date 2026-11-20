@@ -210,7 +210,9 @@ describe("Helper lookup: one lookup, source by source", () => {
       rules: { status: "ok", matches: [{ title: "Частицы через дефис", section: "Орфография", text: "Частица -таки пишется через дефис: всё-таки." }] }
     }]);
     // What answers later is still sent, and the model is not asked again.
+    // Sources answer one after another: the order of two settled in the same tick is not part of the contract.
     slow.speller.resolve(spelled("все-таки"));
+    await settle();
     slow.wikipedia.resolve(articles(null));
     await settle();
     slow.answer.resolve(["Пишется «всё-таки»."]);
@@ -245,6 +247,7 @@ describe("Helper lookup: one lookup, source by source", () => {
       rules: { status: "ok", matches: [{ title: "Трудные слова" }] }
     });
     quick.answer.resolve(["Пишется «прецедент»."]);
+    await settle();
     await quick.clock.pass(1500);
     await quick.finished;
     expect(types(quick)).toEqual(["spelling", "rules", "answer", "error:wikipedia:timeout", "done"]);
@@ -287,6 +290,7 @@ describe("Helper lookup: one lookup, source by source", () => {
       // Without Speller the rules are searched for the selection alone, misspelling tolerated.
       expect(run.events).toEqual([{ type: "error", source: "speller", reason: "http_503" }, { type: "rules", rules: [PRECEDENT_RULE] }]);
       run.wikipedia.reject(new TypeError("socket closed"));
+      await settle();
       run.answer.resolve(["Пишется «прецедент»."]);
       await run.finished;
       expect(types(run)).toEqual(["error:speller:http_503", "rules", "error:wikipedia:network", "answer", "done"]);
@@ -311,7 +315,8 @@ describe("Helper lookup: one lookup, source by source", () => {
       expect(types(silent)).toEqual([]);
       expect(silent.asked).toHaveLength(1);
       await silent.clock.pass(1);
-      expect(types(silent)).toEqual(["error:speller:timeout", "error:wikipedia:timeout", "error:rules:timeout"]);
+      // All three deadlines fall on the same instant.
+      expect(types(silent).sort()).toEqual(["error:rules:timeout", "error:speller:timeout", "error:wikipedia:timeout"]);
       await silent.clock.pass(6900);
       await silent.finished;
       expect(types(silent).slice(3)).toEqual(["error:model:timeout", "done"]);
