@@ -133,7 +133,7 @@
           dashboard. This page explains what review-related data is processed, how it is used, and
           what is sent and kept.
         </p>
-        <div class="meta">Last updated: 2026-11-19</div>
+        <div class="meta">Last updated: 2026-11-20</div>
       </section>
 
       <section class="section">
@@ -221,6 +221,43 @@
           sender's IP address is held in memory for at most 10 minutes to limit how many reports one address can
           send, and is never written to disk. Daily counts are deleted after 90 days and are read only by the
           maintainers' automated production check.
+        </p>
+      </section>
+
+      <section class="section" id="helper-lookup">
+        <h2>Babel Audio Workflow Helper word lookup</h2>
+        <p>
+          Nothing is sent until you ask. When you press the lookup shortcut on a selection in a segment, or type a
+          word into the lookup panel, the Helper sends to <code>https://reviewgen.ovh/api/helper/lookup</code>:
+          the selected words (at most 80 characters), the sentence around them (at most 500 characters), and a
+          random identifier the Helper generated for this browser, used only to limit how many lookups one
+          installation can make per day. No task ID, URL, audio, account data or cookies are sent.
+        </p>
+        <p>
+          To answer, the server sends the selected words to Yandex Speller and to Russian Wikipedia's search, and
+          sends the selected words, their sentence and the text of the project's transcription rules to a language
+          model through OpenRouter. The random identifier and your IP address are not passed on. The server does
+          not log or store the words, the sentence or the answer; the identifier and IP address are held in memory
+          only, as daily counters, and are never written to disk.
+        </p>
+      </section>
+
+      <section class="section" id="helper-appeal">
+        <h2>Babel Audio Workflow Helper review appeal and faulty-task forms</h2>
+        <p>
+          On a review-feedback page, when you mark reviewer changes you disagree with and ask for a suggestion,
+          the Helper sends to <code>https://reviewgen.ovh/api/helper/appeal/suggest</code>: the text of each marked
+          change before and after the review (at most 1,200 characters each), the titles of the project guide's
+          points, the guide's text for a point you already chose, and the same kind of random per-browser
+          identifier. The server passes these texts to a language model through OpenRouter to pick a guide point
+          and a one-line wording, and neither logs nor stores them.
+        </p>
+        <p>
+          The appeal form and the faulty-task form are Google Forms owned by the project. The Helper only opens
+          the form in a new tab with its fields filled in (for a faulty task: the review level, the reason you
+          chose and the task's review action ID; for an appeal: the task's ID, your comment with the disputed
+          points, and the e-mail address you entered in the Helper's appeal panel). Nothing reaches Google until
+          you press Submit on the form yourself.
         </p>
       </section>
 
