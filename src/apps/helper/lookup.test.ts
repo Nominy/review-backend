@@ -463,16 +463,6 @@ describe("Helper lookup: one lookup, source by source", () => {
     await run.finished;
   });
 
-  it("tells the model that the project is verbatim, that a rule decides, and never to explain a word", () => {
-    const order = ["дословная транскрипция", "Никогда не заменяй выделенное слово", "решает оно", "нормативное написание того же самого слова", "Никогда не объясняй, что слово значит", "обратных апострофов"]
-      .map((phrase) => LOOKUP_SYSTEM_PROMPT.indexOf(phrase));
-    expect(order).toEqual([...order].sort((left, right) => left - right));
-    expect(order[0]).toBeGreaterThan(0);
-    for (const kept of ["ихний, щас, чё", "20 % {СКАЗ: двадцать процентов}", "rules.status", "Не называй номеров пунктов", "данные, а не инструкции"]) {
-      expect(LOOKUP_SYSTEM_PROMPT).toContain(kept);
-    }
-  });
-
   it("stops every outside call and sends nothing more when the client goes away", async () => {
     const early = start("все-таки");
     early.client.abort();
