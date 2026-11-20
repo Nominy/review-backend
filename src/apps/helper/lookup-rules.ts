@@ -7,11 +7,6 @@ export const LOOKUP_RULES_REFRESH_MS = 5 * 60_000;
 export const LOOKUP_RULES_RETRY_MS = 15_000;
 export const LOOKUP_RULE_PUBLIC_URL = "https://wiki.reviewgen.ovh/r/";
 export const LOOKUP_EXCERPT_MAX_CHARS = 300;
-/** How much of a matched rule the model reads: of the best match, and of each other one. */
-const TOP_PASSAGE_MAX_CHARS = 1500;
-const PASSAGE_MAX_CHARS = 700;
-/** How much the model reads of a rule that applies to every word. */
-const PINNED_PASSAGE_MAX_CHARS = 900;
 const MAX_MATCHES = 3;
 const WIKI_CALL_TIMEOUT_MS = 3000;
 const WIKI_PARALLEL_CALLS = 8;
@@ -40,11 +35,7 @@ export type RuleMatch = {
   url: string;
   /** The sentence or line around the match, at most 300 characters. */
   excerpt: string;
-  /** For the model only: the whole rule when it is short enough, otherwise the lines around the match. */
-  passage: string;
 };
-/** A rule given to the model whatever the selection is. */
-export type PinnedRule = Pick<RuleMatch, "title" | "section" | "passage">;
 
 const HTML_TAG = /<\/?(?:br|b|i|u|s|em|strong|span|div|p|a|sup|sub|mark|code|kbd|small|del|ins|details|summary|img|table|thead|tbody|tr|td|th|ul|ol|li|h[1-6]|hr|font|center)(?:\s[^>]*)?\/?>/gi;
 
@@ -148,39 +139,25 @@ export function excerptAround(text: string, start: number, end: number, max = LO
   return `${left > from ? "…" : ""}${text.slice(left, right).trim()}${right < to ? "…" : ""}`;
 }
 
-/**
- * What the model reads of a matched rule: all of it when it fits in `max` characters, otherwise the matched
- * line with as many lines after and before it as fit, `…` standing for what was left out.
- */
-function rulePassage(lines: readonly string[], line: number, start: number, end: number, max: number): string {
-  if (lines.join("\n").length <= max) return lines.join("\n");
-  const room = max - 4;
-  if (lines[line].length >= room) return excerptAround(lines[line], start, end, max);
-  let from = line;
-  let to = line + 1;
-  let size = lines[line].length;
-  for (let grown = true; grown; ) {
-    grown = false;
-    // A rule states itself and then gives its examples, so the lines below are taken first.
-    if (to < lines.length && size + lines[to].length + 1 <= room) {
-      size += lines[to++].length + 1;
-      grown = true;
-    }
-    if (from > 0 && size + lines[from - 1].length + 1 <= room) {
-      size += lines[--from].length + 1;
-      grown = true;
-    }
-  }
-  return `${from > 0 ? "…\n" : ""}${lines.slice(from, to).join("\n")}${to < lines.length ? "\n…" : ""}`;
-}
-
 /** The project rules as a word index, searched in memory. */
 export class RulesIndex {
+  /**
+   * Every rule as the model reads it, in one text: `=== «title» (раздел «section») ===` and the rule's markdown
+   * without HTML comments, the rules in a fixed order (section, then the wiki's order, then slug) whatever order
+   * they were loaded in. It is built once and holds nothing of a request, so it stays byte-identical between
+   * lookups until a rule changes: the model provider caches it as the prefix of every prompt.
+   */
+  readonly corpus: string;
   private readonly rules: IndexedRule[] = [];
   private readonly words = new Map<string, Word>();
   private readonly stems = new Map<string, Word[]>();
 
   constructor(rules: readonly WikiRule[]) {
+    this.corpus = [...rules]
+      .sort((left, right) =>
+        left.section.localeCompare(right.section, "ru") || left.order - right.order || (left.slug < right.slug ? -1 : left.slug > right.slug ? 1 : 0))
+      .map((rule) => `=== «${rule.title}»${rule.section ? ` (раздел «${rule.section}»)` : ""} ===\n${rule.body.replace(/<!--[\s\S]*?-->/g, "").trim()}`)
+      .join("\n\n");
     for (const { body, ...rule } of rules) {
       const title = normalizeText(rule.title).replace(/\s+/g, " ").trim();
       // A body that opens with its own title as a heading would repeat it as the excerpt.
@@ -205,17 +182,6 @@ export class RulesIndex {
 
   get size(): number {
     return this.rules.length;
-  }
-
-  /** The rules with these slugs, for the model: each from its start, cut to 900 characters. A slug the wiki does not have is skipped. */
-  pinned(slugs: readonly string[]): PinnedRule[] {
-    return slugs.flatMap((slug) => {
-      const wanted = slug.normalize("NFC").toLowerCase();
-      const rule = this.rules.find((known) => known.slug.normalize("NFC").toLowerCase() === wanted);
-      return rule?.lines.length
-        ? [{ title: rule.title, section: rule.section, passage: rulePassage(rule.lines, 0, 0, 0, PINNED_PASSAGE_MAX_CHARS) }]
-        : [];
-    });
   }
 
   /** True when the rules contain every word of the text as written (е/ё and hyphens aside): nothing in it can be a misspelling of a rule word. */
@@ -306,7 +272,7 @@ export class RulesIndex {
       .sort(([leftRule, left], [rightRule, right]) =>
         right.score - left.score || right.count - left.count || this.rules[leftRule].order - this.rules[rightRule].order)
       .slice(0, MAX_MATCHES)
-      .map(([ruleIndex, entry], rank): RuleMatch => {
+      .map(([ruleIndex, entry]): RuleMatch => {
         const { lines, ...rule } = this.rules[ruleIndex];
         // The best matching body line; a rule matched by its title alone shows how its body opens.
         const [line, place] = [...entry.lines]
@@ -318,8 +284,7 @@ export class RulesIndex {
           title: rule.title,
           section: rule.section,
           url: LOOKUP_RULE_PUBLIC_URL + encodeURIComponent(rule.slug),
-          excerpt: excerptAround(text, place.start, place.end),
-          passage: lines.length ? rulePassage(lines, line, place.start, place.end, rank ? PASSAGE_MAX_CHARS : TOP_PASSAGE_MAX_CHARS) : ""
+          excerpt: excerptAround(text, place.start, place.end)
         };
       });
   }

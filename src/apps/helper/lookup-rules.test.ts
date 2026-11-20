@@ -52,8 +52,7 @@ describe("Helper lookup: search in the project rules", () => {
       section: "Орфография",
       url: "https://wiki.reviewgen.ovh/r/defis-chasticy",
       // The line around the match, markdown stripped; not the heading that repeats the title.
-      excerpt: "Частица -таки пишется через дефис: всё-таки, довольно-таки.",
-      passage: "Частица -таки пишется через дефис: всё-таки, довольно-таки.\nНеправильно: все таки\nПодробнее в справочнике."
+      excerpt: "Частица -таки пишется через дефис: всё-таки, довольно-таки."
     });
     // Nothing in these selections can be a misspelling of a rule word, so they are searched without Speller.
     expect(index.knows("все-таки")).toBe(true);
@@ -122,6 +121,42 @@ describe("Helper lookup: search in the project rules", () => {
     expect(index.search("Интернет")[0].excerpt).toBe("интернет — со строчной");
     // A rule found by its title alone shows how its body opens.
     expect(index.search("трудные")[0].excerpt).toBe("Пишем «прецедент», «инцидент» и «агентство» без лишних букв.");
+  });
+
+  it("contract C-LOOKUP-7: every rule is in one text for the model, in a fixed order whatever order the rules were loaded in, without HTML comments", () => {
+    const rules: WikiRule[] = [
+      { slug: "tegi", title: "Теги", section: "Разметка", order: 2, body: "\n<!-- для редакторов: не показывать -->\nТег ставим *отдельно*.\n\n| Тег | Смысл |\n|---|---|\n| `<смех>` | смех |\n" },
+      {
+        slug: "b-inostrannaya-rech",
+        title: "Иностранная речь",
+        section: "Лексика",
+        order: 1,
+        body: 'Пишем `<иностранная-речь="EN"> time to interactive </иностранная-речь>`. <!-- уточнить\nу заказчика --> Латиницей.'
+      },
+      { slug: "a-sleng", title: "Сленг", section: "Лексика", order: 1, body: "Сленг записываем как слышим." },
+      { slug: "obshchee", title: "Без раздела", section: "", order: 9, body: "Общее." },
+      { slug: "bukva-yo", title: "Буква ё", section: "Орфография", order: 3, body: "Ё пишем по правилу." },
+      { slug: "defis", title: "Дефис", section: "Орфография", order: 1, body: "Через дефис." }
+    ];
+    // By section, then by the wiki's order, then by slug; the bodies as the wiki has them, but for the comments.
+    const corpus = [
+      "=== «Без раздела» ===\nОбщее.",
+      "=== «Сленг» (раздел «Лексика») ===\nСленг записываем как слышим.",
+      '=== «Иностранная речь» (раздел «Лексика») ===\nПишем `<иностранная-речь="EN"> time to interactive </иностранная-речь>`.  Латиницей.',
+      "=== «Дефис» (раздел «Орфография») ===\nЧерез дефис.",
+      "=== «Буква ё» (раздел «Орфография») ===\nЁ пишем по правилу.",
+      "=== «Теги» (раздел «Разметка») ===\nТег ставим *отдельно*.\n\n| Тег | Смысл |\n|---|---|\n| `<смех>` | смех |"
+    ].join("\n\n");
+    expect(new RulesIndex(rules).corpus).toBe(corpus);
+    expect(new RulesIndex([...rules].reverse()).corpus).toBe(corpus);
+    expect(new RulesIndex([rules[3], rules[0], rules[5], rules[2], rules[4], rules[1]]).corpus).toBe(corpus);
+    // It is the index's own: searching does not touch it, and only another set of rules gives another text.
+    const built = new RulesIndex(rules);
+    built.search("тег сленг");
+    expect(built.corpus).toBe(corpus);
+    const edited = rules.map((rule) => (rule.slug === "a-sleng" ? { ...rule, body: "Сленг записываем так, как слышим." } : rule));
+    expect(new RulesIndex(edited).corpus).toBe(corpus.replace("записываем как слышим", "записываем так, как слышим"));
+    expect(new RulesIndex([]).corpus).toBe("");
   });
 
   it("returns at most three rules and ignores a word most rules use unless a title names it", () => {
@@ -202,6 +237,7 @@ describe("Helper lookup: the rules kept in memory", () => {
     const first = await cache.index();
     expect(first.size).toBe(2);
     expect(first.search("прецендент").map((rule) => rule.slug)).toEqual(["trudnye-slova"]);
+    expect(first.corpus).toBe(new RulesIndex(RULES.slice(0, 2)).corpus);
     expect(wiki.calls).toEqual([
       { path: "/search-index.json", ifNoneMatch: null },
       { path: "/api/rules/id-defis-chasticy", ifNoneMatch: null },
@@ -238,6 +274,9 @@ describe("Helper lookup: the rules kept in memory", () => {
     ]);
     const second = await cache.index();
     expect(second).not.toBe(first);
+    // The text the model reads changed with the rules, and only then.
+    expect(second.corpus).toBe(new RulesIndex(RULES.slice(1, 4)).corpus);
+    expect(second.corpus).not.toBe(first.corpus);
     expect(second.search("ёлка").map((rule) => rule.slug)).toEqual(["bukva-yo", "prazdniki"]);
     expect(second.search("все-таки")).toEqual([]);
     expect(wiki.calls).toHaveLength(8);

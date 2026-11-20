@@ -16,17 +16,17 @@ import {
 import { openRouterAnswerStream } from "./lookup-model";
 import { LookupRulesCache } from "./lookup-rules";
 import { systemClock, type LookupFetch } from "./lookup-sources";
+import { LookupUsageStats } from "./lookup-usage";
 import { invalidAppealBody } from "./routes";
 
 export type HelperLookupRouteOptions = LookupDeps & {
   /** Its own counters: lookups do not use up appeal requests. */
   limiter: AppealDailyLimiter;
+  /** What the model calls used and how much of it came from the provider's cache; shown in `/api/ops/stats`. */
+  usage: LookupUsageStats;
 };
 
-/** The rules that apply to every word, when `HELPER_LOOKUP_PINNED_RULES` is unset. */
-export const LOOKUP_DEFAULT_PINNED_RULES = "буква-ё";
-
-export type HelperLookupOverrides = Partial<Pick<LookupDeps, "fetch" | "streamAnswer" | "clock" | "model" | "pinnedRules">> & {
+export type HelperLookupOverrides = Partial<Pick<LookupDeps, "fetch" | "streamAnswer" | "clock" | "model">> & {
   /** Loopback address of the rules wiki; "" leaves the rules source unconfigured. Defaults to `HELPER_RULES_BASE_URL`. */
   rulesBaseUrl?: string;
   /** Load the rules at start instead of on the first lookup (the served process). */
@@ -41,17 +41,17 @@ export function helperLookupRouteOptions(apiKey: string, now: () => number, over
   const rulesBaseUrl = overrides.rulesBaseUrl ?? config.helperRulesBaseUrl;
   const rules = rulesBaseUrl ? new LookupRulesCache(rulesBaseUrl, fetchImpl, clock) : null;
   if (overrides.warmRules) rules?.index().catch(() => {});
+  const usage = new LookupUsageStats(clock.now);
   return {
     apiKey,
     model: overrides.model ?? config.helperLookupModel,
-    pinnedRules:
-      overrides.pinnedRules ??
-      (config.helperLookupPinnedRules ?? LOOKUP_DEFAULT_PINNED_RULES).split(",").map((slug) => slug.trim()).filter(Boolean),
     fetch: fetchImpl,
     rules,
     streamAnswer: overrides.streamAnswer ?? openRouterAnswerStream(fetchImpl),
+    recordUsage: (reported) => usage.record(reported),
     clock,
-    limiter: new AppealDailyLimiter(LOOKUP_INSTALL_DAILY_LIMIT, LOOKUP_ADDRESS_DAILY_LIMIT)
+    limiter: new AppealDailyLimiter(LOOKUP_INSTALL_DAILY_LIMIT, LOOKUP_ADDRESS_DAILY_LIMIT),
+    usage
   };
 }
 

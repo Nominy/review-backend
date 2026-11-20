@@ -147,21 +147,24 @@ export function createApp(options: AppOptions = {}): CreatedApp {
   registerBrokerRoutes(app);
   registerCommunityRoutes(app);
   registerLoadingTipsRoutes(app);
+  const helperLookup = helperLookupRouteOptions(
+    options.helperAppealApiKey ?? config.helperAppealOpenRouterApiKey,
+    now,
+    options.helperLookup
+  );
   registerOpsRoutes(app, {
     stats: routeStats,
     diagnostics: new HelperDiagnosticsStore(opsDataDir, config.helperDiagnosticsRetentionDays, now),
     rateLimiter: new ReportRateLimiter(),
-    watchToken: options.opsWatchToken ?? config.opsWatchToken
+    watchToken: options.opsWatchToken ?? config.opsWatchToken,
+    helperLookup: () => helperLookup.usage.snapshot()
   });
   registerHelperAppealRoutes(app, {
     apiKey: options.helperAppealApiKey ?? config.helperAppealOpenRouterApiKey,
     limiter: new AppealDailyLimiter(),
     now
   });
-  registerHelperLookupRoutes(
-    app,
-    helperLookupRouteOptions(options.helperAppealApiKey ?? config.helperAppealOpenRouterApiKey, now, options.helperLookup)
-  );
+  registerHelperLookupRoutes(app, helperLookup);
 
   return Object.assign(app as AnyElysia, { routeStats });
 }

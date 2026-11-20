@@ -1,6 +1,7 @@
 import { isObject } from "../../shared/http";
 import { buildLookupMessages, readReplacement, type LookupFindings, type LookupModelStream } from "./lookup-model";
 import type { LookupRulesSource, RuleMatch } from "./lookup-rules";
+import type { LookupModelUsage } from "./lookup-usage";
 import {
   LOOKUP_SOURCE_TIMEOUT_MS,
   LookupSourceError,
@@ -36,7 +37,7 @@ export type LookupRequest = {
 export type LookupEvent =
   | { type: "spelling"; suggestions: string[] }
   | ({ type: "names" } & LookupNames)
-  | { type: "rules"; rules: Array<Omit<RuleMatch, "passage">> }
+  | { type: "rules"; rules: RuleMatch[] }
   | { type: "replacement"; text: string }
   | { type: "answer"; delta: string }
   | { type: "error"; source: "speller" | "wikipedia" | "rules" | "model"; reason: string }
@@ -68,9 +69,9 @@ export type LookupDeps = {
   fetch: LookupFetch;
   /** Null when no rules address is configured. */
   rules: LookupRulesSource | null;
-  /** Slugs of the rules the model reads for every selection, matched or not. */
-  pinnedRules: readonly string[];
   streamAnswer: LookupModelStream;
+  /** Counts one model call; null when the provider reported no usage for it. */
+  recordUsage: (usage: LookupModelUsage | null) => void;
   clock: LookupClock;
 };
 
@@ -131,7 +132,7 @@ export async function runLookup(
       (async () => {
         if (!rules) throw new LookupSourceError("unconfigured");
         const index = await withDeadline(clock, LOOKUP_SOURCE_TIMEOUT_MS, signal, () => rules.index());
-        found.pinned = index.pinned(deps.pinnedRules);
+        found.corpus = index.corpus;
         // What the selection finds as written (misspellings tolerated) is used at once, by the model too.
         const alone = index.search(request.text);
         found.rules = alone;
@@ -142,7 +143,7 @@ export async function runLookup(
       })(),
       (matched) => {
         found.rules = matched;
-        return { type: "rules", rules: matched.map(({ passage: _forModel, ...rule }) => rule) };
+        return { type: "rules", rules: matched };
       }
     );
 
@@ -156,6 +157,7 @@ export async function runLookup(
       console.error(`[helper-lookup] model failed: ${reason}`);
       send({ type: "error", source: "model", reason });
     };
+    let usage: LookupModelUsage | null = null;
     const answer = signal.aborted
       ? Promise.resolve()
       : withDeadline(clock, LOOKUP_MODEL_TIMEOUT_MS, signal, async (stop) => {
@@ -169,7 +171,8 @@ export async function runLookup(
             else send({ type: "replacement", text });
           };
           const messages = buildLookupMessages(request.text, request.context, found);
-          for await (const delta of deps.streamAnswer({ apiKey: deps.apiKey, model: deps.model, messages, signal: stop })) {
+          const call = { apiKey: deps.apiKey, model: deps.model, messages, signal: stop, onUsage: (reported: LookupModelUsage) => void (usage = reported) };
+          for await (const delta of deps.streamAnswer(call)) {
             if (stop.aborted) return;
             answered ||= !!delta;
             let rest = delta;
@@ -190,9 +193,12 @@ export async function runLookup(
           if (!answered) throw new LookupSourceError("empty");
           // No line break at all: the whole answer is the replacement.
           if (firstLine !== null) replace(firstLine);
-        }).catch((error) => {
-          if (!signal.aborted) modelFailed(failureReason(error));
-        });
+        })
+          .catch((error) => {
+            if (!signal.aborted) modelFailed(failureReason(error));
+          })
+          // Whatever became of the call, it was made: it counts, with the usage the provider reported, if any.
+          .finally(() => deps.recordUsage(usage));
     await Promise.all([spelling, names, matches, answer]);
   } finally {
     send({ type: "done", remaining });

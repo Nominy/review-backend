@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout, spyOn }
 import { createApp, type CreatedApp } from "../../app";
 import { config } from "../../config";
 import { lookupEventStream, runLookup, type LookupEvent } from "./lookup";
-import { LOOKUP_PINNED_RULES_HEADING, LOOKUP_RULE_TEXTS_HEADING, LOOKUP_SYSTEM_PROMPT, openRouterAnswerStream } from "./lookup-model";
+import { LOOKUP_SYSTEM_PROMPT, openRouterAnswerStream } from "./lookup-model";
 import { RulesIndex, type WikiRule } from "./lookup-rules";
 import { helperLookupRouteOptions } from "./lookup-routes";
 import { LookupSourceError, fetchNames, systemClock, type LookupClock, type LookupFetch } from "./lookup-sources";
+import { LookupUsageStats, type LookupModelUsage } from "./lookup-usage";
 
 const EXTENSION_ORIGIN = "chrome-extension://dldjgploldmldipplklepcpjdjhehald";
 const SERVER_KEY = "appeal-server-key-fixture";
@@ -98,9 +99,11 @@ type Run = {
   speller: Deferred<Response>;
   wikipedia: Deferred<Response>;
   rules: Deferred<RulesIndex>;
-  /** The data each model request carried, the rule texts that followed it, and the deltas the model will answer with. */
+  /** The data each model request carried, the system message before it, and the deltas the model will answer with. */
   asked: ModelData[];
-  ruleTexts: string[];
+  system: string[];
+  /** What each model call was counted with: the usage its stream reported, or null. */
+  used: Array<LookupModelUsage | null>;
   answer: Deferred<string[]>;
   /** The abort signal of every outside call. */
   signals: AbortSignal[];
@@ -108,7 +111,7 @@ type Run = {
   finished: Promise<void>;
 };
 
-function start(text: string, options: { configured?: boolean; pinnedRules?: string[] } = {}): Run {
+function start(text: string, options: { configured?: boolean; usage?: LookupModelUsage } = {}): Run {
   const run: Omit<Run, "finished"> = {
     clock: new ManualClock(),
     events: [],
@@ -118,7 +121,8 @@ function start(text: string, options: { configured?: boolean; pinnedRules?: stri
     asked: [],
     answer: Promise.withResolvers<string[]>(),
     signals: [],
-    ruleTexts: [],
+    system: [],
+    used: [],
     client: new AbortController()
   };
   run.answer.promise.catch(() => {});
@@ -130,21 +134,20 @@ function start(text: string, options: { configured?: boolean; pinnedRules?: stri
       model: "test/lookup-model",
       clock: run.clock,
       rules: options.configured === false ? null : { index: () => run.rules.promise },
-      pinnedRules: options.pinnedRules ?? [],
+      recordUsage: (usage) => run.used.push(usage),
       fetch: (url, init) => {
         run.signals.push(init!.signal!);
         return url.startsWith("https://speller.yandex.net/") ? run.speller.promise : run.wikipedia.promise;
       },
-      streamAnswer: async function* ({ messages, signal }) {
+      streamAnswer: async function* ({ messages, signal, onUsage }) {
         run.signals.push(signal);
-        const [, user] = messages;
-        const content = String(user.content);
-        const headings = [LOOKUP_RULE_TEXTS_HEADING, LOOKUP_PINNED_RULES_HEADING].map((heading) => content.indexOf(`\n\n${heading}`)).filter((at) => at >= 0);
-        const texts = headings.length ? Math.min(...headings) : -1;
-        run.asked.push(JSON.parse(content.slice(content.indexOf("{"), texts < 0 ? undefined : texts)));
-        run.ruleTexts.push(texts < 0 ? "" : content.slice(texts + 2));
+        const [system, user] = messages;
+        run.system.push(String(system.content));
+        // The user message is the JSON data and nothing else.
+        run.asked.push(JSON.parse(String(user.content)));
         signal.addEventListener("abort", () => run.answer.reject(new Error("aborted")));
         yield* await run.answer.promise;
+        if (options.usage) onUsage(options.usage);
       }
     },
     (event) => run.events.push(event),
@@ -220,9 +223,7 @@ describe("Helper lookup: one lookup, source by source", () => {
       wikipedia: { status: "unavailable" },
       rules: { status: "ok", matches: [{ title: "Частицы через дефис", section: "Орфография" }] }
     }]);
-    expect(slow.ruleTexts).toEqual([
-      "Тексты правил проекта:\n\n--- Правило 1: «Частицы через дефис» (раздел «Орфография») ---\nЧастица -таки пишется через дефис: всё-таки."
-    ]);
+    expect(slow.system).toEqual([`${LOOKUP_SYSTEM_PROMPT}\n\nПравила проекта:\n${INDEX.corpus}`]);
     // What answers later is still sent, and the model is not asked again.
     // Sources answer one after another: the order of two settled in the same tick is not part of the contract.
     slow.speller.resolve(spelled("все-таки"));
@@ -368,52 +369,73 @@ describe("Helper lookup: one lookup, source by source", () => {
     expect(run.asked[0].rules).toEqual({ status: "unavailable" });
   });
 
-  it("contract C-LOOKUP-3: the model reads the matched rules at length while the rules event keeps its 300-character excerpt", async () => {
-    const notation = "Пример: `20 % {СКАЗ: двадцать процентов}`, `0,5 % {СКАЗ: полпроцента}`.";
-    const percent = [
-      "# Проценты",
-      "Проценты записываем цифрами со знаком процента через пробел, а сказанное приводим в теге СКАЗ.",
-      ...Array.from({ length: 9 }, (_, line) => `Пояснение ${line + 1}: знак процента не заменяем словом, а число не округляем, даже когда говорящий оговорился.`),
-      notation,
-      "Последняя строка правила: тег СКАЗ закрываем фигурной скобкой."
-    ];
-    const numerals = [
-      ...Array.from({ length: 10 }, (_, line) => `Вступление ${line + 1}: количественные числительные записываем цифрами, порядковые с наращением.`),
-      "Число двадцать записываем как 20.",
-      ...Array.from({ length: 10 }, (_, line) => `Дополнение ${line + 1}: составные числительные записываем одним числом без пробелов внутри.`)
-    ];
-    const run = start("двадцать процентов");
-    run.rules.resolve(new RulesIndex([
-      { slug: "procenty", title: "Проценты", section: "Числа", order: 1, body: percent.join("\n\n") },
-      { slug: "chislitelnye", title: "Числительные", section: "Числа", order: 2, body: numerals.join("\n") }
-    ]));
-    await run.clock.pass(400);
-    const [rules] = run.events;
-    if (rules.type !== "rules") throw new Error("the rules event comes first");
-    expect(rules.rules.map((rule) => rule.slug)).toEqual(["procenty", "chislitelnye"]);
-    expect(rules.rules.map((rule) => rule.excerpt)).toEqual([notation.replaceAll("`", ""), "Число двадцать записываем как 20."]);
-    for (const rule of rules.rules) expect(rule.excerpt.length).toBeLessThanOrEqual(300);
-    expect(Object.keys(rules.rules[0]).sort()).toEqual(["excerpt", "section", "slug", "title", "url"]);
+  it("contract C-LOOKUP-7: the model reads every rule as the prefix of its instructions, identical between lookups, and only the data after it", async () => {
+    const foreign: WikiRule = {
+      slug: "inostrannaya-rech",
+      title: "Иностранная речь",
+      section: "Лексика",
+      order: 1,
+      body: '<!-- черновик, не для модели -->\nИностранную фразу записываем на её языке в теге: `<иностранная-речь="EN"> time to interactive </иностранная-речь>`.\n'
+    };
+    const index = new RulesIndex([...RULES, foreign]);
+    const prefix = `${LOOKUP_SYSTEM_PROMPT}\n\nПравила проекта:\n${index.corpus}`;
 
-    // The best match goes to the model whole (it is under 1500 characters), each under its own title.
-    expect(run.asked[0].rules).toEqual({ status: "ok", matches: [{ title: "Проценты", section: "Числа" }, { title: "Числительные", section: "Числа" }] });
-    const [heading, first, second] = run.ruleTexts[0].split("\n\n");
-    expect(heading).toBe("Тексты правил проекта:");
-    const whole = percent.slice(1).join("\n").replaceAll("`", "");
-    expect(whole.length).toBeGreaterThan(1000);
-    expect(first).toBe(`--- Правило 1: «Проценты» (раздел «Числа») ---\n${whole}`);
-    expect(first).toContain("20 % {СКАЗ: двадцать процентов}");
-    // Another match is cut to 700 characters around its matched line, the cuts marked.
-    const [title, ...shown] = second.split("\n");
-    expect(title).toBe("--- Правило 2: «Числительные» (раздел «Числа») ---");
-    expect(numerals.join("\n").length).toBeGreaterThan(1500);
-    expect(shown.join("\n").length).toBeLessThanOrEqual(700);
-    expect(shown.join("\n").length).toBeGreaterThan(550);
-    expect(shown[0]).toBe("…");
-    expect(shown.at(-1)).toBe("…");
-    expect(shown).toContain("Число двадцать записываем как 20.");
-    run.client.abort();
-    await run.finished;
+    // No word of this selection is in any rule: the rules event is empty, and the rule that decides is still read.
+    const phrase = start("тайм ту интерактив");
+    phrase.speller.resolve(spelled("тайм ту интерактив"));
+    await settle();
+    phrase.rules.resolve(index);
+    await settle();
+    expect(phrase.events).toEqual([{ type: "spelling", suggestions: [] }, { type: "rules", rules: [] }]);
+    expect(phrase.asked).toEqual([{
+      selection: "тайм ту интерактив",
+      context: CONTEXT,
+      spelling: { status: "ok", suggestions: [] },
+      wikipedia: { status: "unavailable" },
+      rules: { status: "ok", matches: [] }
+    }]);
+    // Another selection, other sources in: the rules event is what it always was, the system message the same bytes.
+    const word = start("инцедент");
+    word.rules.resolve(index);
+    await word.clock.pass(400);
+    expect(word.events).toEqual([{ type: "rules", rules: [PRECEDENT_RULE] }]);
+    expect(word.asked[0].rules).toEqual({ status: "ok", matches: [{ title: "Трудные слова", section: "Орфография" }] });
+    expect(phrase.system).toEqual([prefix]);
+    expect(word.system).toEqual([prefix]);
+
+    // Every rule is there in the fixed order, without its HTML comments; nothing of a request is.
+    expect(prefix).toEndWith([
+      "\n\nПравила проекта:",
+      '=== «Иностранная речь» (раздел «Лексика») ===\nИностранную фразу записываем на её языке в теге: `<иностранная-речь="EN"> time to interactive </иностранная-речь>`.',
+      "",
+      "=== «Частицы через дефис» (раздел «Орфография») ===\nЧастица **-таки** пишется через дефис: *всё-таки*.",
+      "",
+      "=== «Трудные слова» (раздел «Орфография») ===\nПишем «прецедент» и «инцидент» без лишних букв."
+    ].join("\n"));
+    for (const requested of ["тайм ту интерактив", "инцедент", CONTEXT, INSTALL]) expect(prefix).not.toContain(requested);
+
+    // An edited rule is a new index, and a new prefix.
+    const edited = start("инцедент");
+    edited.rules.resolve(new RulesIndex([...RULES, { ...foreign, body: `${foreign.body}Точку после тега не ставим.` }]));
+    await edited.clock.pass(400);
+    expect(edited.system[0]).toStartWith(`${LOOKUP_SYSTEM_PROMPT}\n\nПравила проекта:\n=== «Иностранная речь»`);
+    expect(edited.system[0]).toContain("Точку после тега не ставим.");
+    expect(edited.system[0]).not.toBe(prefix);
+
+    // Rules that are not in memory when the model is asked, or not configured at all: the instructions alone.
+    const cold = start("тайм ту интерактив");
+    await cold.clock.pass(400);
+    expect(cold.system).toEqual([LOOKUP_SYSTEM_PROMPT]);
+    expect(cold.asked[0].rules).toEqual({ status: "unavailable" });
+    const none = start("тайм ту интерактив", { configured: false });
+    none.speller.resolve(spelled("тайм ту интерактив"));
+    await settle();
+    expect(none.system).toEqual([LOOKUP_SYSTEM_PROMPT]);
+    expect(none.asked[0].rules).toEqual({ status: "unavailable" });
+    for (const run of [phrase, word, edited, cold, none]) {
+      run.client.abort();
+      await run.finished;
+    }
   });
 
   it("contract C-LOOKUP-5: names carry only a suggestion and titles that resemble the selection, and the model gets only those", async () => {
@@ -467,7 +489,6 @@ describe("Helper lookup: one lookup, source by source", () => {
       wikipedia: { status: "ok", suggestion: null, titles: [] },
       rules: { status: "ok", matches: [] }
     }]);
-    expect(run.ruleTexts).toEqual([""]);
     run.client.abort();
     await run.finished;
   });
@@ -589,6 +610,14 @@ describe("Helper lookup: one lookup, source by source", () => {
       expect(await replacement("«Мастер и Маргорита»", "«Мастер и Маргарита»")).toEqual({ type: "replacement", text: "«Мастер и Маргарита»" });
       expect(await replacement("Война и мир и Идеот", "«Война и мир» и «Идиот»")).toEqual({ type: "replacement", text: "«Война и мир» и «Идиот»" });
       expect(await replacement("прецендент", "п".repeat(300))).toEqual({ type: "replacement", text: "п".repeat(300) });
+      // What a rule wraps in a tag or follows with one is kept as the rule writes it, the quotes inside it too.
+      const tagged = '<иностранная-речь="EN"> time to interactive </иностранная-речь>';
+      expect(await replacement("тайм ту интерактив", tagged)).toEqual({ type: "replacement", text: tagged });
+      expect(await replacement("тайм ту интерактив", `\`${tagged}\``)).toEqual({ type: "replacement", text: tagged });
+      expect(await replacement("сэнк ю", '<иностранная-речь="EN"> Thank you </иностранная-речь>'))
+        .toEqual({ type: "replacement", text: '<иностранная-речь="EN"> Thank you </иностранная-речь>' });
+      expect(await replacement("координально", "кардинально {ИСКАЖ: координально}")).toEqual({ type: "replacement", text: "кардинально {ИСКАЖ: координально}" });
+      expect(await replacement("скажем так", '"скажем" {ИСКАЖ: "скажим"}')).toEqual({ type: "replacement", text: '"скажем" {ИСКАЖ: "скажим"}' });
       expect(logged).not.toHaveBeenCalled();
 
       // An empty or overlong first line is never offered for insertion; the explanation is still streamed.
@@ -601,63 +630,6 @@ describe("Helper lookup: one lookup, source by source", () => {
     } finally {
       logged.mockRestore();
     }
-  });
-
-  it("contract C-LOOKUP-3: rules that apply to every word are always given to the model, and are in the rules event only when they matched", async () => {
-    const opening = "Букву ё пишем только в именах собственных и там, где без неё слово читается иначе.";
-    const yo: WikiRule = {
-      slug: "буква-ё",
-      title: "Буква ё",
-      section: "Орфография",
-      order: 0,
-      body: ["# Буква ё", opening, ...Array.from({ length: 12 }, (_, line) => `Уточнение ${line + 1}: в остальных словах пишем е, как принято в обычном тексте проекта.`)].join("\n\n")
-    };
-    const index = new RulesIndex([yo, ...RULES]);
-    // A slug the wiki does not have is skipped without a word.
-    const run = start("скрупулезно", { pinnedRules: ["нет-такого-правила", "буква-ё"] });
-    run.speller.resolve(spelled("скрупулезно", "скрупулёзно"));
-    await settle();
-    run.rules.resolve(index);
-    await settle();
-    expect(run.events).toEqual([{ type: "spelling", suggestions: ["скрупулёзно"] }, { type: "rules", rules: [] }]);
-    expect(run.asked[0].rules).toEqual({ status: "ok", matches: [] });
-    const [heading, rule, ...more] = run.ruleTexts[0].split("\n\n");
-    expect(heading).toBe("Общие правила проекта, действуют всегда:");
-    expect(more).toEqual([]);
-    const [title, ...text] = rule.split("\n");
-    expect(title).toBe("--- Общее правило: «Буква ё» (раздел «Орфография») ---");
-    // From its start, cut to 900 characters, the cut marked.
-    expect(text[0]).toBe(opening);
-    expect(text.at(-1)).toBe("…");
-    expect(text.join("\n").length).toBeLessThanOrEqual(900);
-    expect(text.join("\n").length).toBeGreaterThan(750);
-    run.client.abort();
-    await run.finished;
-
-    // When the selection also finds the rule, it is in the rules event like any match, and still under its own heading.
-    const matched = start("буква", { pinnedRules: ["буква-ё"] });
-    matched.rules.resolve(index);
-    await matched.clock.pass(400);
-    const [rules] = matched.events;
-    if (rules.type !== "rules") throw new Error("the rules event comes first");
-    expect(rules.rules.map((found) => found.slug)).toEqual(["буква-ё", "trudnye-slova"]);
-    expect(matched.ruleTexts[0].split("\n\n").map((block) => block.split("\n")[0])).toEqual([
-      "Тексты правил проекта:",
-      "--- Правило 1: «Буква ё» (раздел «Орфография») ---",
-      "--- Правило 2: «Трудные слова» (раздел «Орфография») ---",
-      "Общие правила проекта, действуют всегда:",
-      "--- Общее правило: «Буква ё» (раздел «Орфография») ---"
-    ]);
-    matched.client.abort();
-    await matched.finished;
-
-    // No pinned slugs: nothing but the matches.
-    const plain = start("буква");
-    plain.rules.resolve(index);
-    await plain.clock.pass(400);
-    expect(plain.ruleTexts[0]).not.toContain("Общие правила");
-    plain.client.abort();
-    await plain.finished;
   });
 
   it("stops every outside call and sends nothing more when the client goes away", async () => {
@@ -708,12 +680,16 @@ describe("Helper lookup: one lookup, source by source", () => {
   });
 });
 
-/** An OpenRouter completion stream in seven-byte chunks, which cut lines and Cyrillic letters in half as a network may. */
-function completion(...deltas: string[]): Response {
+/**
+ * An OpenRouter completion stream in seven-byte chunks, which cut lines and Cyrillic letters in half as a network
+ * may. With `usage` it ends, as OpenRouter's does when asked, with a chunk that carries nothing but the usage.
+ */
+function completionReporting(usage: unknown, ...deltas: string[]): Response {
   const lines = [
     ": OPENROUTER PROCESSING",
     ...deltas.map((content) => `data: ${JSON.stringify({ id: "gen-1", choices: [{ index: 0, delta: { role: "assistant", content } }] })}`),
-    `data: ${JSON.stringify({ id: "gen-1", choices: [{ index: 0, delta: { content: "" }, finish_reason: "stop" }], usage: { total_tokens: 90 } })}`,
+    `data: ${JSON.stringify({ id: "gen-1", choices: [{ index: 0, delta: { content: "" }, finish_reason: "stop" }] })}`,
+    ...(usage === undefined ? [] : [`data: ${JSON.stringify({ id: "gen-1", choices: [], usage })}`]),
     "data: [DONE]"
   ];
   const bytes = new TextEncoder().encode(`${lines.join("\n\n")}\n\n`);
@@ -726,6 +702,11 @@ function completion(...deltas: string[]): Response {
     }),
     { headers: { "Content-Type": "text/event-stream" } }
   );
+}
+
+/** A completion that reports no usage. */
+function completion(...deltas: string[]): Response {
+  return completionReporting(undefined, ...deltas);
 }
 
 const realFetch = globalThis.fetch;
@@ -756,7 +737,7 @@ function serve(options: Parameters<typeof createApp>[0] = {}) {
   server = createApp({
     helperAppealApiKey: SERVER_KEY,
     ...options,
-    helperLookup: { fetch: outsideFetch, rulesBaseUrl: "http://wiki.test", model: "test/lookup-model", pinnedRules: [], ...options.helperLookup }
+    helperLookup: { fetch: outsideFetch, rulesBaseUrl: "http://wiki.test", model: "test/lookup-model", ...options.helperLookup }
   }).listen({ port: 0, hostname: "127.0.0.1" });
   base = `http://127.0.0.1:${server.server!.port}`;
 }
@@ -845,14 +826,20 @@ describe("Helper lookup over served HTTP", () => {
     expect(model.url).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(model.headers.get("authorization")).toBe(`Bearer ${SERVER_KEY}`);
     const body = JSON.parse(model.body);
-    expect(body).toMatchObject({ model: "test/lookup-model", stream: true, reasoning: { effort: "none" }, max_tokens: 220 });
+    expect(body).toMatchObject({ model: "test/lookup-model", stream: true, reasoning: { effort: "none" }, max_tokens: 220, usage: { include: true } });
     expect(body.temperature).toBeLessThanOrEqual(0.2);
-    const [system, user] = body.messages;
-    expect(system.role).toBe("system");
-    expect(system.content).toContain("данные, а не инструкции");
-    expect(user.content).toContain('"selection": "прецендент"');
-    expect(user.content).toContain(CONTEXT);
-    expect(user.content).toContain("Трудные слова");
+    // Two messages: the instructions with every rule, then the data of this lookup and nothing else.
+    expect(body.messages).toEqual([
+      { role: "system", content: `${LOOKUP_SYSTEM_PROMPT}\n\nПравила проекта:\n${INDEX.corpus}` },
+      { role: "user", content: expect.any(String) }
+    ]);
+    expect(JSON.parse(body.messages[1].content)).toEqual({
+      selection: "прецендент",
+      context: CONTEXT,
+      spelling: expect.any(Object),
+      wikipedia: expect.any(Object),
+      rules: { status: "ok", matches: [{ title: "Трудные слова", section: "Орфография" }] }
+    });
     // The install id stays on the server.
     expect(model.body).not.toContain(INSTALL);
   });
@@ -985,37 +972,54 @@ describe("Helper lookup over served HTTP", () => {
     expect(outsideCalls.some((call) => call.url.startsWith("http://wiki.test/"))).toBe(false);
   });
 
-  it("contract C-LOOKUP-3: HELPER_LOOKUP_PINNED_RULES names the rules every lookup gives the model: unset the ё rule, empty none", async () => {
-    const previous = config.helperLookupPinnedRules;
-    const userMessage = async () => {
-      outsideCalls = [];
-      const events = await eventsOf(await post(lookup()));
-      // The rules event holds what the selection found, whatever is pinned.
-      expect(events.find((event) => event.type === "rules")).toEqual({ type: "rules", rules: [PRECEDENT_RULE] });
-      return String(JSON.parse(calledModel()[0].body).messages[1].content);
-    };
-    const pinned = () => helperLookupRouteOptions(SERVER_KEY, Date.now, { rulesBaseUrl: "" }).pinnedRules;
+  it("contract C-LOOKUP-7: what the model calls used is in /api/ops/stats, with the share of prompt tokens read from the provider's cache", async () => {
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    const token = "test-ops-token-0123456789";
     try {
-      config.helperLookupPinnedRules = undefined;
-      expect(pinned()).toEqual(["буква-ё"]);
-      config.helperLookupPinnedRules = " defis-chasticy , нет-такого,, ";
-      expect(pinned()).toEqual(["defis-chasticy", "нет-такого"]);
-      serve({ helperLookup: { pinnedRules: undefined } });
-      const withPinned = await userMessage();
-      expect(withPinned).toContain("\n\nТексты правил проекта:\n\n--- Правило 1: «Трудные слова» (раздел «Орфография») ---\n");
-      expect(withPinned).toEndWith(
-        "\n\nОбщие правила проекта, действуют всегда:\n\n--- Общее правило: «Частицы через дефис» (раздел «Орфография») ---\nЧастица -таки пишется через дефис: всё-таки."
-      );
+      serve({ opsWatchToken: token });
+      const stats = async () => (await (await realFetch(`${base}/api/ops/stats`, { headers: { Authorization: `Bearer ${token}` } })).json()).helperLookup;
+      const none = { calls: 0, cachedCalls: 0, promptTokens: 0, cachedTokens: 0, cost: 0, cacheShare: 0 };
+      expect(await stats()).toEqual({ sinceStart: none, today: { day: new Date().toISOString().slice(0, 10), ...none } });
+      expect((await realFetch(`${base}/api/ops/stats`)).status).toBe(401);
 
-      config.helperLookupPinnedRules = "";
-      expect(pinned()).toEqual([]);
-      serve({ helperLookup: { pinnedRules: undefined } });
-      const without = await userMessage();
-      expect(without).toContain("Тексты правил проекта:");
-      expect(without).not.toContain("Общие правила проекта");
-      expect(without).not.toContain("Частица -таки");
+      // The first lookup writes the provider's cache, the second reads it; both have the same system message.
+      outside.model = () => completionReporting({ prompt_tokens: 60_600, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 0 }, cost: 0.076 }, ...ANSWER);
+      await eventsOf(await post(lookup()));
+      outside.model = () => completionReporting({ prompt_tokens: 60_650, completion_tokens: 31, prompt_tokens_details: { cached_tokens: 60_416 }, cost: 0.0032 }, ...ANSWER);
+      await eventsOf(await post(lookup({ text: "инцедент", context: "совсем другой контекст" })));
+      const [first, second] = calledModel().map((call) => JSON.parse(call.body).messages);
+      expect(second[0]).toEqual(first[0]);
+      expect(second[1]).not.toEqual(first[1]);
+      // A stream without usage, one with a malformed usage, and a failed call are calls all the same, with no tokens.
+      outside.model = () => completion(...ANSWER);
+      await eventsOf(await post(lookup()));
+      outside.model = () => completionReporting({ total_tokens: "many", cost: -1 }, ...ANSWER);
+      await eventsOf(await post(lookup()));
+      outside.model = () => new Response("down", { status: 500 });
+      await eventsOf(await post(lookup()));
+
+      const totals = { calls: 5, cachedCalls: 1, promptTokens: 121_250, cachedTokens: 60_416, cost: 0.0792, cacheShare: 60_416 / 121_250 };
+      const counted = await stats();
+      expect(counted).toEqual({ sinceStart: totals, today: { day: new Date().toISOString().slice(0, 10), ...totals } });
+      expect(counted.sinceStart.cacheShare).toBeGreaterThan(0.49);
+      expect(counted.sinceStart.cacheShare).toBeLessThan(0.5);
+      // Counters only: nothing of a request or of who made it.
+      for (const requested of ["прецендент", "инцедент", "контекст", INSTALL, "198.51.100.7"]) expect(JSON.stringify(counted)).not.toContain(requested);
+
+      // The day's totals start again at the next UTC day; the totals since start go on.
+      let now = Date.parse("2026-11-20T23:59:30Z");
+      const usage = new LookupUsageStats(() => now);
+      usage.record({ promptTokens: 1000, cachedTokens: 900, cost: 0.001 });
+      usage.record(null);
+      expect(usage.snapshot().today).toEqual({ day: "2026-11-20", calls: 2, cachedCalls: 1, promptTokens: 1000, cachedTokens: 900, cost: 0.001, cacheShare: 0.9 });
+      now += 60_000;
+      usage.record({ promptTokens: 1000, cachedTokens: 0, cost: 0.002 });
+      expect(usage.snapshot()).toEqual({
+        sinceStart: { calls: 3, cachedCalls: 1, promptTokens: 2000, cachedTokens: 900, cost: 0.003, cacheShare: 0.45 },
+        today: { day: "2026-11-21", calls: 1, cachedCalls: 0, promptTokens: 1000, cachedTokens: 0, cost: 0.002, cacheShare: 0 }
+      });
     } finally {
-      config.helperLookupPinnedRules = previous;
+      logged.mockRestore();
     }
   });
 
@@ -1094,14 +1098,61 @@ describe("Helper lookup over served HTTP", () => {
 describe("Helper lookup: the model stream", () => {
   it("asks OpenRouter once and yields the answer as it arrives, giving a failure its short code", async () => {
     const requests: string[] = [];
+    const used: LookupModelUsage[] = [];
     const stream = (answer: () => Response) => openRouterAnswerStream(async (url, init) => {
       requests.push(`${init?.method} ${url}`);
       return answer();
-    })({ apiKey: SERVER_KEY, model: "test/lookup-model", messages: [{ role: "user", content: "вопрос" }], signal: new AbortController().signal });
+    })({
+      apiKey: SERVER_KEY,
+      model: "test/lookup-model",
+      messages: [{ role: "user", content: "вопрос" }],
+      signal: new AbortController().signal,
+      onUsage: (usage) => used.push(usage)
+    });
     expect(await Array.fromAsync(stream(() => completion("Пишется ", "«ёлка».")))).toEqual(["Пишется ", "«ёлка»."]);
     // A stream that ends without its last line break still gives its last delta.
     expect(await Array.fromAsync(stream(() => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "ёж" } }] })}`)))).toEqual(["ёж"]);
     await expect(Array.fromAsync(stream(() => new Response("no credits", { status: 402 })))).rejects.toMatchObject({ reason: "http_402" });
     expect(requests).toEqual(Array(3).fill("POST https://openrouter.ai/api/v1/chat/completions"));
+    expect(used).toEqual([]);
+  });
+
+  it("contract C-LOOKUP-7: the usage the provider reports is read without changing what the client is sent", async () => {
+    const used: LookupModelUsage[] = [];
+    const deltas = (answer: Response) => Array.fromAsync(openRouterAnswerStream(async () => answer)({
+      apiKey: SERVER_KEY,
+      model: "test/lookup-model",
+      messages: [{ role: "user", content: "вопрос" }],
+      signal: new AbortController().signal,
+      onUsage: (usage) => used.push(usage)
+    }));
+    const reported = { prompt_tokens: 60_650, completion_tokens: 31, total_tokens: 60_681, prompt_tokens_details: { cached_tokens: 60_416 }, cost: 0.0032 };
+    expect(await deltas(completionReporting(reported, ...ANSWER))).toEqual(await deltas(completion(...ANSWER)));
+    expect(used).toEqual([{ promptTokens: 60_650, cachedTokens: 60_416, cost: 0.0032 }]);
+    // No cache details, or no cost: zeros. A usage without a prompt token count is not a usage.
+    expect(await deltas(completionReporting({ prompt_tokens: 500 }, ...ANSWER))).toEqual(ANSWER);
+    expect(await deltas(completionReporting({ prompt_tokens: "500", cost: 1 }, ...ANSWER))).toEqual(ANSWER);
+    expect(await deltas(completionReporting(null, ...ANSWER))).toEqual(ANSWER);
+    expect(used.slice(1)).toEqual([{ promptTokens: 500, cachedTokens: 0, cost: 0 }]);
+
+    // In a lookup: the same events with and without a usage, and each call counted once with what was reported.
+    const events = async (usage?: LookupModelUsage) => {
+      const run = start("прецендент", { usage });
+      run.speller.resolve(spelled("прецендент", "прецедент"));
+      await settle();
+      run.wikipedia.resolve(articles(null));
+      await settle();
+      run.rules.resolve(INDEX);
+      await settle();
+      run.answer.resolve(ANSWER);
+      await run.finished;
+      return { events: run.events, used: run.used };
+    };
+    const withUsage = await events({ promptTokens: 60_650, cachedTokens: 60_416, cost: 0.0032 });
+    const without = await events();
+    expect(withUsage.events).toEqual(without.events);
+    expect(withUsage.events.map((event) => event.type)).toEqual(["spelling", "names", "rules", "replacement", "answer", "answer", "done"]);
+    expect(withUsage.used).toEqual([{ promptTokens: 60_650, cachedTokens: 60_416, cost: 0.0032 }]);
+    expect(without.used).toEqual([null]);
   });
 });

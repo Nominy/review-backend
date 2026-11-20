@@ -9,6 +9,7 @@ import {
   ReportRateLimiter,
   parseHelperDiagnosticsReport
 } from "./helper-diagnostics";
+import type { LookupUsageSnapshot } from "../helper/lookup-usage";
 import type { RouteStats } from "./route-stats";
 
 const MAX_STATS_HOURS = 8 * 24;
@@ -21,6 +22,8 @@ export type OpsRouteOptions = {
   rateLimiter: ReportRateLimiter;
   /** Bearer token of the read routes; empty disables them (503). */
   watchToken: string;
+  /** What the Helper lookup's model calls used, for the `helperLookup` key of the stats answer. */
+  helperLookup: () => LookupUsageSnapshot;
 };
 
 /**
@@ -106,6 +109,6 @@ export function registerOpsRoutes(app: AnyElysia, options: OpsRouteOptions): voi
       set.status = 400;
       return { error: `hours must be an integer from 1 to ${MAX_STATS_HOURS}.` };
     }
-    return options.stats.snapshot(hours);
+    return { ...options.stats.snapshot(hours), helperLookup: options.helperLookup() };
   });
 }
