@@ -27,7 +27,8 @@ export const config = {
   helperAppealOpenRouterApiKey: optionalEnv("HELPER_APPEAL_OPENROUTER_API_KEY", ""),
   /** Loopback address of the rules wiki that `POST /api/helper/lookup` searches; unset leaves lookups without project rules. */
   helperRulesBaseUrl: optionalEnv("HELPER_RULES_BASE_URL", ""),
-  helperLookupModel: optionalEnv("HELPER_LOOKUP_MODEL", "anthropic/claude-haiku-5.5"),
+  // Chosen by measurement (README, "Helper lookup"): the fastest model that got every test replacement right.
+  helperLookupModel: optionalEnv("HELPER_LOOKUP_MODEL", "openai/gpt-6.1-terra"),
   /** Comma-separated slugs of the rules every Helper lookup gives the model; unset means the ё rule, empty none. */
   helperLookupPinnedRules: process.env.HELPER_LOOKUP_PINNED_RULES,
   analyticsLogPath: optionalEnv("ANALYTICS_LOG_PATH", "logs/pm2/review-backend.out.log"),
