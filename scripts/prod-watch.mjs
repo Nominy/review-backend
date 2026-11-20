@@ -4,13 +4,18 @@
 //   OPS_WATCH_TOKEN=... node scripts/prod-watch.mjs [--base https://reviewgen.ovh] [--coordinator <base url>]
 //
 // Fails (exit 1) when:
-//   - the drafting coordinator's /health does not answer, or the current LFM3 release (the served release
-//     with an LLM text decoder, or $COORDINATOR_RELEASE) is not ready for both timing and drafting;
+//   - the drafting coordinator's /health does not answer or no volunteer is connected to it. Drafting and
+//     timing run on volunteers' machines (the centralized backends are being retired), so whether a volunteer
+//     is free for the current LFM3 release at this minute is shown, not required;
 //   - review/grade traffic (successful POST /api/review/generate|sessions|grade, smoke excluded) was zero for
 //     the last 6 complete hours plus the current one, all within 06-22 UTC;
 //   - a route's 5xx, or framework-answered ("bare") 4xx, responses over the last complete and current hour
 //     reach WATCH_SPIKE_MIN (default 5) and WATCH_SPIKE_RATE (default 0.25) of its responses;
-//   - a startup check of the latest Helper version reports `failed` at least 3 times (today and yesterday).
+//   - the server-paid OpenRouter key (Helper lookup and appeal suggestions) is missing, cannot be read, or
+//     has less than WATCH_BUDGET_MIN_USD (default 2) left of its limit;
+//   - the latest Helper version reports the same failure (a startup check or a runtime error) at least
+//     3 times (today and yesterday). Two reasons are listed but not counted, because they are not breakages:
+//     `gold-missing` (that user has no Gold Drafting) and `timing-unavailable` (no volunteer was free).
 // The token is sent only as a bearer header and never printed. Writes a Markdown summary to $GITHUB_STEP_SUMMARY.
 import { appendFileSync } from "node:fs";
 
@@ -24,6 +29,9 @@ const coordinator = option("coordinator", process.env.COORDINATOR_BASE_URL || ""
 const token = process.env.OPS_WATCH_TOKEN || "";
 const spikeMin = Number(process.env.WATCH_SPIKE_MIN || 5);
 const spikeRate = Number(process.env.WATCH_SPIKE_RATE || 0.25);
+const budgetMinUsd = Number(process.env.WATCH_BUDGET_MIN_USD || 2);
+// That user has no Gold Drafting; no volunteer was free to time the task.
+const UNCOUNTED_REASONS = ["gold-missing", "timing-unavailable"];
 const DAYTIME_FIRST_HOUR = 6;
 const DAYTIME_END_HOUR = 22;
 const QUIET_HOURS = 6;
@@ -72,27 +80,34 @@ function compareVersions(a, b) {
   return 0;
 }
 
+/** The served LFM3 release and whether it is ready for timing and drafting; throws when none is served. */
+async function lfm3Release() {
+  const capabilities = await getJson(`${coordinator}/v1/e2e/capabilities`);
+  if (capabilities.status !== 200 || typeof capabilities.json?.releases !== "object") {
+    throw new Error(`capabilities HTTP ${capabilities.status} ${capabilities.text.slice(0, 200)}`);
+  }
+  const releases = capabilities.json.releases;
+  const llmReleases = Object.keys(releases).filter((id) => releases[id]?.["e2e-draft"]?.textDecoder).sort();
+  const release = process.env.COORDINATOR_RELEASE || llmReleases.at(-1);
+  if (!release || !releases[release]) throw new Error(`no LFM3 release served (releases: ${Object.keys(releases).join(", ")})`);
+  return { release, timing: releases[release]["e2e-transcribe"]?.ready === true, drafting: releases[release]["e2e-draft"]?.ready === true };
+}
+
 if (coordinator) {
-  await guarded("coordinator health", async () => {
+  await guarded("drafting volunteers", async () => {
     const health = await getJson(`${coordinator}/health`);
-    // `ok` reflects idle legacy-L0 capacity and official backends; LFM3 readiness is the capabilities check.
     if (health.status !== 200 || typeof health.json?.swarm !== "object") {
       throw new Error(`HTTP ${health.status} ${health.text.slice(0, 200)}`);
     }
-    record("coordinator health", true, `HTTP 200 ok=${health.json.ok} workers=${health.json.swarm.workers} jobs=${health.json.swarm.jobs} queued=${health.json.swarm.queued}`);
-  });
-  await guarded("coordinator LFM3 release ready", async () => {
-    const capabilities = await getJson(`${coordinator}/v1/e2e/capabilities`);
-    if (capabilities.status !== 200 || typeof capabilities.json?.releases !== "object") {
-      throw new Error(`capabilities HTTP ${capabilities.status} ${capabilities.text.slice(0, 200)}`);
+    const { workers, jobs, queued } = health.json.swarm;
+    let now;
+    try {
+      const { release, timing, drafting } = await lfm3Release();
+      now = `${release}: timing ${timing ? "ready" : "not ready"}, drafting ${drafting ? "ready" : "not ready"}`;
+    } catch (error) {
+      now = `nobody free right now (${error.message})`;
     }
-    const releases = capabilities.json.releases;
-    const llmReleases = Object.keys(releases).filter((id) => releases[id]?.["e2e-draft"]?.textDecoder).sort();
-    const release = process.env.COORDINATOR_RELEASE || llmReleases.at(-1);
-    if (!release || !releases[release]) throw new Error(`no LFM3 release served (releases: ${Object.keys(releases).join(", ")})`);
-    const timing = releases[release]["e2e-transcribe"]?.ready === true;
-    const drafting = releases[release]["e2e-draft"]?.ready === true;
-    record("coordinator LFM3 release ready", timing && drafting, `${release}: timing ${timing ? "ready" : "NOT ready"}, drafting ${drafting ? "ready" : "NOT ready"}`);
+    record("drafting volunteers", workers > 0, `${workers} connected, ${jobs} jobs, ${queued} queued; ${now}`);
   });
 }
 
@@ -142,7 +157,27 @@ if (!token) {
     record("error spikes", spikes.length === 0, spikes.length ? spikes.join("; ") : `${perRoute.size} routes within limits (last 2 hours)`);
   });
 
-  await guarded("helper startup checks", async () => {
+  await guarded("OpenRouter budget", async () => {
+    const budget = await getJson(`${base}/api/ops/budget`, auth);
+    if (budget.status !== 200 || !("helperKey" in (budget.json ?? {}))) throw new Error(`HTTP ${budget.status} ${budget.text.slice(0, 200)}`);
+    const key = budget.json.helperKey;
+    if (!key) {
+      record("OpenRouter budget", false, "the server has no key for Helper lookup and appeal suggestions (HELPER_APPEAL_OPENROUTER_API_KEY)");
+      return;
+    }
+    const usd = (value) => typeof value === "number" ? `$${value.toFixed(2)}` : "unknown";
+    const spent = `${usd(key.usage_daily)} spent today, ${usd(key.usage_monthly)} this month`;
+    if (key.limit === null || key.limit === undefined) {
+      record("OpenRouter budget", true, `the key has no limit; ${spent}`);
+    } else if (typeof key.limit_remaining !== "number") {
+      record("OpenRouter budget", false, `OpenRouter did not say how much of ${usd(key.limit)} is left; ${spent}`);
+    } else {
+      record("OpenRouter budget", key.limit_remaining >= budgetMinUsd,
+        `${usd(key.limit_remaining)} left of ${usd(key.limit)}${key.limit_reset ? ` (resets ${key.limit_reset})` : ""}, floor ${usd(budgetMinUsd)}; ${spent}`);
+    }
+  });
+
+  await guarded("helper failure reports", async () => {
     const since = new Date(Date.now() - 24 * HOUR_MS).toISOString();
     const summary = await getJson(`${base}/api/helper/diagnostics/summary?since=${encodeURIComponent(since)}`, auth);
     if (summary.status !== 200 || !Array.isArray(summary.json?.checks)) throw new Error(`HTTP ${summary.status} ${summary.text.slice(0, 200)}`);
@@ -150,14 +185,16 @@ if (!token) {
       .filter((version) => version !== SMOKE_HELPER_VERSION).sort(compareVersions);
     const latest = versions.at(-1);
     if (!latest) {
-      record("helper startup checks", true, "no Helper reports since yesterday");
+      record("helper failure reports", true, "no Helper reports since yesterday");
       return;
     }
-    const failing = summary.json.checks.filter((entry) => entry.helperVersion === latest && entry.status === "failed"
-      && entry.count >= DIAGNOSTIC_FAILURE_REPORTS);
-    record("helper startup checks", failing.length === 0, failing.length
-      ? `Helper ${latest}: ${failing.map((entry) => `${entry.id} failed (${entry.reason}) x${entry.count}`).join("; ")}`
-      : `Helper ${latest}: no check failed ${DIAGNOSTIC_FAILURE_REPORTS}+ times since yesterday`);
+    const failed = summary.json.checks.filter((entry) => entry.helperVersion === latest && entry.status === "failed");
+    const failing = failed.filter((entry) => !UNCOUNTED_REASONS.includes(entry.reason) && entry.count >= DIAGNOSTIC_FAILURE_REPORTS);
+    const setup = failed.filter((entry) => UNCOUNTED_REASONS.includes(entry.reason));
+    const list = (entries) => entries.map((entry) => `${entry.id} (${entry.reason}) x${entry.count}`).join("; ");
+    record("helper failure reports", failing.length === 0, `Helper ${latest}: ${failing.length
+      ? `failed ${list(failing)}`
+      : `nothing failed ${DIAGNOSTIC_FAILURE_REPORTS}+ times since yesterday`}${setup.length ? `. Not counted (no Gold, no free volunteer): ${list(setup)}` : ""}`);
   });
 }
 

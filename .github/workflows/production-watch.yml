@@ -34,7 +34,7 @@ jobs:
         continue-on-error: true
         run: node scripts/prod-smoke.mjs --wait-seconds 60
 
-      - name: Coordinator, traffic, error-rate and Helper diagnostics rules
+      - name: Coordinator, traffic, error-rate, budget and Helper failure rules
         id: rules
         continue-on-error: true
         env:

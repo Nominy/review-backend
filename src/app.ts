@@ -15,6 +15,7 @@ import { invalidAppealBody, registerHelperAppealRoutes } from "./apps/helper/rou
 import { HELPER_LOOKUP_MAX_BYTES, HELPER_LOOKUP_PATH } from "./apps/helper/lookup";
 import { helperLookupRouteOptions, registerHelperLookupRoutes, type HelperLookupOverrides } from "./apps/helper/lookup-routes";
 import { config } from "./config";
+import { keyUsage } from "./shared/review-key";
 import { getBuildInfo } from "./build-info";
 import { BACKEND_VERSION } from "./version";
 
@@ -61,6 +62,8 @@ export type AppOptions = {
   opsWatchToken?: string;
   /** Server-paid OpenRouter key of the Helper appeal and lookup routes; defaults to `HELPER_APPEAL_OPENROUTER_API_KEY`. */
   helperAppealApiKey?: string;
+  /** Reads the server-paid key's spend and limit for `GET /api/ops/budget`; defaults to asking OpenRouter. */
+  helperKeyBudget?: (key: string) => Promise<Record<string, number | string | boolean | null>>;
   /** Outside calls and settings of the Helper lookup route; defaults are the network, `HELPER_RULES_BASE_URL` and `HELPER_LOOKUP_MODEL`. */
   helperLookup?: HelperLookupOverrides;
   /** Merge hourly route counters into the data dir (the served process); tests keep them in memory. */
@@ -157,7 +160,11 @@ export function createApp(options: AppOptions = {}): CreatedApp {
     diagnostics: new HelperDiagnosticsStore(opsDataDir, config.helperDiagnosticsRetentionDays, now),
     rateLimiter: new ReportRateLimiter(),
     watchToken: options.opsWatchToken ?? config.opsWatchToken,
-    helperLookup: () => helperLookup.usage.snapshot()
+    helperLookup: () => helperLookup.usage.snapshot(),
+    helperKeyBudget: async () => {
+      const key = options.helperAppealApiKey ?? config.helperAppealOpenRouterApiKey;
+      return key ? (options.helperKeyBudget ?? keyUsage)(key) : null;
+    }
   });
   registerHelperAppealRoutes(app, {
     apiKey: options.helperAppealApiKey ?? config.helperAppealOpenRouterApiKey,

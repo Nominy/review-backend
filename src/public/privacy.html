@@ -195,7 +195,7 @@
       </section>
 
       <section class="section" id="helper-diagnostics">
-        <h2>Babel Audio Workflow Helper startup diagnostics</h2>
+        <h2>Babel Audio Workflow Helper startup and error diagnostics</h2>
         <p>
           When one of Babel Audio Workflow Helper's startup checks fails or warns (for example, Babel starts
           delivering segment text in a shape the Helper does not expect), the Helper sends one small report to
@@ -211,9 +211,18 @@
             <code>:</code> <code>-</code> only)</li>
         </ul>
         <p>
+          The same report, with the same fields, is sent when the Helper's own code runs into an error it did not
+          expect while you work. The "check" is then <code>helper-error</code>, and the reason code names only the
+          kind of error and the place in the Helper's code where it happened (for example
+          <code>typeerror-entry-l120-c9</code>: a TypeError at line 120, column 9 of the Helper's
+          <code>entry</code> script). The error's message is never sent, because a message can quote what is on
+          the page. Errors of Babel's own scripts or of other extensions are not reported.
+        </p>
+        <p>
           Reports never contain task IDs, URLs, transcript text, audio, names, account data, cookies or any other
           identifier, and are sent without credentials. The server rejects anything else in the shape above and
-          discards every other field unread.
+          discards every other field unread. The same failure is sent at most once per 24 hours, and the Helper's
+          option <strong>Send anonymous check failures (no task data)</strong> turns all of these reports off.
         </p>
         <p>
           The server does not store individual reports. It only adds them to daily counts per Helper version,

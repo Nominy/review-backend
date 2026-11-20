@@ -24,6 +24,11 @@ export type OpsRouteOptions = {
   watchToken: string;
   /** What the Helper lookup's model calls used, for the `helperLookup` key of the stats answer. */
   helperLookup: () => LookupUsageSnapshot;
+  /**
+   * Spend and limit of the server-paid OpenRouter key (Helper lookup and appeal suggestions), as
+   * OpenRouter reports them; null when the server has no such key. Rejects when OpenRouter cannot be read.
+   */
+  helperKeyBudget: () => Promise<Record<string, number | string | boolean | null> | null>;
 };
 
 /**
@@ -110,5 +115,16 @@ export function registerOpsRoutes(app: AnyElysia, options: OpsRouteOptions): voi
       return { error: `hours must be an integer from 1 to ${MAX_STATS_HOURS}.` };
     }
     return { ...options.stats.snapshot(hours), helperLookup: options.helperLookup() };
+  });
+
+  app.get("/api/ops/budget", async ({ headers, set }) => {
+    const blocked = requireWatchToken(headers.authorization, options.watchToken, set);
+    if (blocked) return blocked;
+    try {
+      return { helperKey: await options.helperKeyBudget() };
+    } catch (error) {
+      set.status = 502;
+      return { error: getErrorMessage(error) };
+    }
   });
 }
