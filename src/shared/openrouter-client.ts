@@ -159,7 +159,7 @@ async function requestOpenRouterChatCore(
       return await performOpenRouterChatAttempt(args, signal);
     } catch (error) {
       signal.throwIfAborted();
-      if (attempt >= TRANSIENT_TRANSPORT_ATTEMPTS || !isTransientTransportError(error)) {
+      if (attempt >= (args.maxAttempts ?? TRANSIENT_TRANSPORT_ATTEMPTS) || !isTransientTransportError(error)) {
         throw error;
       }
       await sleep(500 * attempt, signal);
@@ -188,6 +188,8 @@ async function performOpenRouterChatAttempt(
           exclude: true
         } } : {}),
       ...(args.serviceTier && args.serviceTier !== "default" ? { service_tier: args.serviceTier } : {}),
+      ...(args.maxTokens ? { max_tokens: args.maxTokens } : {}),
+      ...(args.responseFormat ? { response_format: args.responseFormat } : {}),
       provider: {
         sort: args.providerSort ?? "latency",
         allow_fallbacks: true,
@@ -281,6 +283,12 @@ export async function requestOpenRouterChat(args: {
   reasoningEffort?: OpenRouterReasoningEffort;
   providerSort?: OpenRouterProviderSort;
   serviceTier?: OpenRouterServiceTier;
+  /** Upper bound on generated tokens (reasoning included); omitted leaves the provider default. */
+  maxTokens?: number;
+  /** OpenRouter `response_format`, e.g. a strict `json_schema`; only providers supporting it are used. */
+  responseFormat?: Record<string, unknown>;
+  /** Attempts on transient transport failures (default 3); 1 for calls that must never repeat a request. */
+  maxAttempts?: number;
   title: string;
 }): Promise<string> {
   const timeoutMs = positiveIntegerEnv("OPENROUTER_CHAT_TIMEOUT_MS", DEFAULT_OPENROUTER_CHAT_TIMEOUT_MS);

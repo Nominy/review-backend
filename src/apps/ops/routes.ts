@@ -24,27 +24,29 @@ export type OpsRouteOptions = {
 };
 
 /**
- * CORS of the diagnostics route only: the Helper service worker's extension origin and the dashboard.
+ * CORS of the listed Helper routes only: the Helper service worker's extension origin and the dashboard.
  * Registered before the app-wide CORS plugin, which answers every other preflight with its own origin list.
  */
-export function helperDiagnosticsCors({ request, set }: Pick<Context, "request" | "set">) {
-  if (new URL(request.url).pathname !== HELPER_DIAGNOSTICS_PATH) return;
-  const origin = request.headers.get("origin");
-  if (origin && HELPER_DIAGNOSTICS_ORIGINS.includes(origin)) set.headers["access-control-allow-origin"] = origin;
-  set.headers.vary = "Origin";
-  if (request.method !== "OPTIONS") return;
-  return new Response(null, {
-    status: 204,
-    headers: {
-      "access-control-allow-methods": "POST",
-      "access-control-allow-headers": "Content-Type",
-      "access-control-max-age": "86400"
-    }
-  });
+export function helperRouteCors(paths: readonly string[]) {
+  return ({ request, set }: Pick<Context, "request" | "set">) => {
+    if (!paths.includes(new URL(request.url).pathname)) return;
+    const origin = request.headers.get("origin");
+    if (origin && HELPER_DIAGNOSTICS_ORIGINS.includes(origin)) set.headers["access-control-allow-origin"] = origin;
+    set.headers.vary = "Origin";
+    if (request.method !== "OPTIONS") return;
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "access-control-allow-methods": "POST",
+        "access-control-allow-headers": "Content-Type",
+        "access-control-max-age": "86400"
+      }
+    });
+  };
 }
 
 /** The client address: the socket peer, or behind the local reverse proxy (Caddy) its X-Forwarded-For entry. */
-function clientIp(request: Request, server: Server<unknown> | null): string {
+export function clientIp(request: Request, server: Server<unknown> | null): string {
   const peer = server?.requestIP(request)?.address ?? "";
   const forwarded = request.headers.get("x-forwarded-for");
   if ((!peer || LOOPBACK[peer]) && forwarded) {

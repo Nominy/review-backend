@@ -8,7 +8,8 @@ export const HELPER_DIAGNOSTICS_SCHEMA = "babel-helper-diagnostics-v1";
 export const HELPER_DIAGNOSTICS_MAX_BYTES = 8 * 1024;
 /**
  * Helper posts from its service worker without a host permission for this server, so the request is
- * cross-origin from the extension; the dashboard origin covers page-context senders. Only this route allows them.
+ * cross-origin from the extension; the dashboard origin covers page-context senders. Only the Helper routes
+ * (this one and the appeal route) allow them.
  */
 export const HELPER_DIAGNOSTICS_ORIGINS: readonly string[] = [
   "https://dashboard.babel.audio",

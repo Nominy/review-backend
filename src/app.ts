@@ -9,7 +9,9 @@ import { registerCommunityRoutes } from "./apps/community/feed";
 import { registerLoadingTipsRoutes } from "./apps/community/loading-tips";
 import { HELPER_DIAGNOSTICS_MAX_BYTES, HELPER_DIAGNOSTICS_PATH, HelperDiagnosticsStore, ReportRateLimiter } from "./apps/ops/helper-diagnostics";
 import { RouteStats, SMOKE_HEADER } from "./apps/ops/route-stats";
-import { helperDiagnosticsCors, registerOpsRoutes } from "./apps/ops/routes";
+import { helperRouteCors, registerOpsRoutes } from "./apps/ops/routes";
+import { AppealDailyLimiter, HELPER_APPEAL_MAX_BYTES, HELPER_APPEAL_PATH } from "./apps/helper/appeal";
+import { invalidAppealBody, registerHelperAppealRoutes } from "./apps/helper/routes";
 import { config } from "./config";
 import { getBuildInfo } from "./build-info";
 import { BACKEND_VERSION } from "./version";
@@ -25,6 +27,10 @@ type AnyElysia = Elysia<any, any, any, any, any, any, any>;
  * broker requests, whose audio uploads keep the server-wide `config.maxRequestBodySize`.
  */
 export const MAX_JSON_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
+const JSON_BODY_LIMITS: Record<string, number> = {
+  [HELPER_DIAGNOSTICS_PATH]: HELPER_DIAGNOSTICS_MAX_BYTES,
+  [HELPER_APPEAL_PATH]: HELPER_APPEAL_MAX_BYTES
+};
 const AUDIO_UPLOAD_ROUTE_PREFIXES = ["/api/draft/", "/api/broker/"];
 
 class PayloadTooLargeError extends Error {
@@ -50,6 +56,8 @@ export type AppOptions = {
   opsDataDir?: string;
   /** Bearer token of the ops read routes; defaults to `OPS_WATCH_TOKEN`. */
   opsWatchToken?: string;
+  /** Server-paid OpenRouter key of the Helper appeal route; defaults to `HELPER_APPEAL_OPENROUTER_API_KEY`. */
+  helperAppealApiKey?: string;
   /** Merge hourly route counters into the data dir (the served process); tests keep them in memory. */
   persistRouteStats?: boolean;
   now?: () => number;
@@ -64,7 +72,7 @@ export function createApp(options: AppOptions = {}): CreatedApp {
   // Requests the framework answered itself (parse, validation, not found, uncaught errors): "bare" responses.
   const frameworkAnswered = new WeakSet<Request>();
   const app = new Elysia()
-    .onRequest(helperDiagnosticsCors)
+    .onRequest(helperRouteCors([HELPER_DIAGNOSTICS_PATH, HELPER_APPEAL_PATH]))
     .use(
       cors({
         origin: config.corsOrigin,
@@ -85,9 +93,14 @@ export function createApp(options: AppOptions = {}): CreatedApp {
       ) {
         return;
       }
-      return readBoundedJson(request, path === HELPER_DIAGNOSTICS_PATH ? HELPER_DIAGNOSTICS_MAX_BYTES : MAX_JSON_REQUEST_BODY_BYTES);
+      return readBoundedJson(request, JSON_BODY_LIMITS[path] ?? MAX_JSON_REQUEST_BODY_BYTES);
     })
     .onError(({ code, error, request, set }) => {
+      if (code === "PARSE" && new URL(request.url).pathname === HELPER_APPEAL_PATH) {
+        // Malformed or oversized JSON gets this route's own documented 400, not a bare one or a 413.
+        set.status = 400;
+        return invalidAppealBody("body");
+      }
       if (code === "PARSE" && error.cause instanceof PayloadTooLargeError) {
         set.status = 413;
         return { error: error.cause.message };
@@ -134,6 +147,11 @@ export function createApp(options: AppOptions = {}): CreatedApp {
     diagnostics: new HelperDiagnosticsStore(opsDataDir, config.helperDiagnosticsRetentionDays, now),
     rateLimiter: new ReportRateLimiter(),
     watchToken: options.opsWatchToken ?? config.opsWatchToken
+  });
+  registerHelperAppealRoutes(app, {
+    apiKey: options.helperAppealApiKey ?? config.helperAppealOpenRouterApiKey,
+    limiter: new AppealDailyLimiter(),
+    now
   });
 
   return Object.assign(app as AnyElysia, { routeStats });

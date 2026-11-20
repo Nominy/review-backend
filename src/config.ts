@@ -23,6 +23,8 @@ export const config = {
   openRouterApiKey: optionalEnv("OPENROUTER_API_KEY", ""),
   openRouterModel: optionalEnv("OPENROUTER_MODEL", "google/gemini-3.7-flash"),
   reviewDecisionModel: optionalEnv("REVIEW_DECISION_MODEL", DEFAULT_REVIEW_DECISION_MODEL),
+  /** Server-paid key of `POST /api/helper/appeal/suggest` only; unset disables that route (503). Never a fallback elsewhere. */
+  helperAppealOpenRouterApiKey: optionalEnv("HELPER_APPEAL_OPENROUTER_API_KEY", ""),
   analyticsLogPath: optionalEnv("ANALYTICS_LOG_PATH", "logs/pm2/review-backend.out.log"),
   reviewSessionsDir: optionalEnv("REVIEW_SESSIONS_DIR", "data/review-sessions"),
   reviewSessionRetentionDays: positiveIntegerEnv("REVIEW_SESSION_RETENTION_DAYS", 90),

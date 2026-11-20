@@ -141,3 +141,26 @@ Why: the 1 Nov bare-400 outage went unnoticed for ~36 h because nothing counted 
 Guarded by:
 - `src/apps/ops/route-stats.test.ts` — `contract C-OPS-1: counts served responses per route+status, flags framework-answered (bare) ones and keeps smoke apart`
 - `src/apps/ops/route-stats.test.ts` — `contract C-OPS-1: hourly counters persist across restarts and mark the hours the process was up`
+
+## C-APPEAL-1 — Appeal suggestions answer every picked change once, with only offered points
+`POST /api/helper/appeal/suggest` returns one `{ key, point, note }` per request item, in request order. A point the user already chose is kept; a point the model chose is returned only if the request offered it, otherwise `null`; the note is one line of at most 140 characters. An item the model skipped still appears, with an empty note.
+Why: Helper fills a transcriber's appeal form from this answer by key; a point number that is not in the project's style guide, or a missing item, would put wrong data into the appeal.
+Guarded by:
+- `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-1: answers every item once in request order, keeps a preset point and writes one note each in a single model call`
+- `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-1: a point that was not offered becomes null and a note is cut to 140 characters`
+
+## C-APPEAL-2 — The appeal route is the one place the server's own OpenRouter key is spent, within fixed limits
+`POST /api/helper/appeal/suggest` is the only route the server pays for. It uses its own `HELPER_APPEAL_OPENROUTER_API_KEY`, never `OPENROUTER_API_KEY` (C-KEY-1 holds for every other route), and answers 503 `unconfigured` without it. Each request makes at most one model call, with no retry: a failed or unusable answer is 502 `upstream`. A malformed body is 400 `invalid` naming the field, before any model call. An install gets 60 requests and a client address 300 per UTC day, then 429 `limit` with `retryAfterSeconds`.
+Why: the owner chose to pay for this feature so that every Helper user has it without an OpenRouter key of their own; the route is public and unauthenticated, so what it can spend must stay bounded.
+Guarded by:
+- `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-2: a malformed body is answered 400 naming the field, before any model call and without using up the limit`
+- `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-2: the 61st request of an install in a UTC day is refused with 429, and an address stops at 300`
+- `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-2: a failed or unusable model answer is 502 after exactly one paid request`
+- `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-2: without its own server key the route answers 503 and never spends OPENROUTER_API_KEY`
+
+## C-APPEAL-3 — Helper can ask for appeal suggestions from its extension, and their text is never logged
+The appeal route answers the Helper extension origin's (and the dashboard's) preflight and POST exactly like the diagnostics route, without credentials. The request's transcript text, item keys, install id and client address are never written to logs or to disk.
+Why: Helper calls the route from `chrome-extension://dldjgploldmldipplklepcpjdjhehald`, as it does diagnostics; appeals quote annotators' transcripts, which this server must not collect.
+Guarded by:
+- `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-3: answers the Helper extension origin's preflight exactly like the diagnostics route`
+- `src/apps/helper/appeal.test.ts` — `contract C-APPEAL-3: request text, keys and install ids are never logged`
