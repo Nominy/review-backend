@@ -124,26 +124,41 @@ export async function fetchSpelling(fetchImpl: LookupFetch, text: string, signal
 
 export type LookupNames = { suggestion: string | null; titles: Array<{ title: string; url: string }> };
 
+const page = (title: string) => ({ title, url: WIKIPEDIA_PAGE_URL + encodeURIComponent(title.replaceAll(" ", "_")) });
+
+/** One Russian Wikipedia search: its "did you mean" ("" when it has none) and the titles it found, best first. */
+async function searchWikipedia(fetchImpl: LookupFetch, query: string, signal: AbortSignal): Promise<{ suggestion: string; titles: string[] }> {
+  const url = `${WIKIPEDIA_API_URL}?action=query&list=search&srlimit=${MAX_NAME_TITLES}&srinfo=suggestion&format=json&srsearch=${encodeURIComponent(query)}`;
+  const answer = await lookupJson(await lookupGet(fetchImpl, url, signal, { "User-Agent": WIKIPEDIA_USER_AGENT }));
+  // The API reports its own failures (rate limit, bad query) with HTTP 200.
+  if (isObject(answer) && isObject(answer.error)) throw new LookupSourceError("upstream_error");
+  const found = isObject(answer) ? answer.query : null;
+  if (!isObject(found) || !Array.isArray(found.search)) throw new LookupSourceError("bad_response");
+  return {
+    suggestion: isObject(found.searchinfo) && typeof found.searchinfo.suggestion === "string" ? found.searchinfo.suggestion : "",
+    titles: found.search.flatMap((article: unknown) => (isObject(article) && typeof article.title === "string" && article.title ? [article.title] : []))
+  };
+}
+
 /**
  * Russian Wikipedia's "did you mean" for the selection and its three best article titles, without the noise:
  * a suggestion is kept only when it resembles the selection, a title only when it resembles the selection or
  * that suggestion. Its full-text search otherwise returns any article that merely contains the misspelling.
+ * When a suggestion is kept but no title is, the suggestion itself is searched once more for its article, which
+ * has the name properly capitalised. Both requests share one deadline; if the second misses it or fails, the
+ * answer is the suggestion without a title.
  */
-export async function fetchNames(fetchImpl: LookupFetch, text: string, signal: AbortSignal): Promise<LookupNames> {
-  const url = `${WIKIPEDIA_API_URL}?action=query&list=search&srlimit=${MAX_NAME_TITLES}&srinfo=suggestion&format=json&srsearch=${encodeURIComponent(text)}`;
-  const answer = await lookupJson(await lookupGet(fetchImpl, url, signal, { "User-Agent": WIKIPEDIA_USER_AGENT }));
-  // The API reports its own failures (rate limit, bad query) with HTTP 200.
-  if (isObject(answer) && isObject(answer.error)) throw new LookupSourceError("upstream_error");
-  const query = isObject(answer) ? answer.query : null;
-  if (!isObject(query) || !Array.isArray(query.search)) throw new LookupSourceError("bad_response");
-  const offered = isObject(query.searchinfo) && typeof query.searchinfo.suggestion === "string" ? query.searchinfo.suggestion : "";
-  const suggestion = offered && resembles(text, offered) ? offered : null;
-  return {
-    suggestion,
-    titles: query.search
-      .map((page: unknown) => (isObject(page) && typeof page.title === "string" ? page.title : ""))
-      .filter((title) => title && (resembles(text, title) || (suggestion !== null && resembles(suggestion, title))))
-      .slice(0, MAX_NAME_TITLES)
-      .map((title) => ({ title, url: WIKIPEDIA_PAGE_URL + encodeURIComponent(title.replaceAll(" ", "_")) }))
-  };
+export async function fetchNames(fetchImpl: LookupFetch, clock: LookupClock, text: string, signal: AbortSignal): Promise<LookupNames> {
+  const deadline = clock.now() + LOOKUP_SOURCE_TIMEOUT_MS;
+  const found = await withDeadline(clock, LOOKUP_SOURCE_TIMEOUT_MS, signal, (stop) => searchWikipedia(fetchImpl, text, stop));
+  const suggestion = found.suggestion && resembles(text, found.suggestion) ? found.suggestion : null;
+  const about = (title: string) => resembles(text, title) || (suggestion !== null && resembles(suggestion, title));
+  const titles = found.titles.filter(about).slice(0, MAX_NAME_TITLES).map(page);
+  const left = deadline - clock.now();
+  if (suggestion === null || titles.length || left <= 0) return { suggestion, titles };
+  const article = await withDeadline(clock, left, signal, (stop) => searchWikipedia(fetchImpl, suggestion, stop)).then(
+    (again) => again.titles.find(about),
+    () => undefined
+  );
+  return { suggestion, titles: article ? [page(article)] : [] };
 }

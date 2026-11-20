@@ -23,7 +23,10 @@ export type HelperLookupRouteOptions = LookupDeps & {
   limiter: AppealDailyLimiter;
 };
 
-export type HelperLookupOverrides = Partial<Pick<LookupDeps, "fetch" | "streamAnswer" | "clock" | "model">> & {
+/** The rules that apply to every word, when `HELPER_LOOKUP_PINNED_RULES` is unset. */
+export const LOOKUP_DEFAULT_PINNED_RULES = "буква-ё";
+
+export type HelperLookupOverrides = Partial<Pick<LookupDeps, "fetch" | "streamAnswer" | "clock" | "model" | "pinnedRules">> & {
   /** Loopback address of the rules wiki; "" leaves the rules source unconfigured. Defaults to `HELPER_RULES_BASE_URL`. */
   rulesBaseUrl?: string;
   /** Load the rules at start instead of on the first lookup (the served process). */
@@ -41,6 +44,9 @@ export function helperLookupRouteOptions(apiKey: string, now: () => number, over
   return {
     apiKey,
     model: overrides.model ?? config.helperLookupModel,
+    pinnedRules:
+      overrides.pinnedRules ??
+      (config.helperLookupPinnedRules ?? LOOKUP_DEFAULT_PINNED_RULES).split(",").map((slug) => slug.trim()).filter(Boolean),
     fetch: fetchImpl,
     rules,
     streamAnswer: overrides.streamAnswer ?? openRouterAnswerStream(fetchImpl),

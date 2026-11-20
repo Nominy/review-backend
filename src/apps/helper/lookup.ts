@@ -1,5 +1,5 @@
 import { isObject } from "../../shared/http";
-import { buildLookupMessages, type LookupFindings, type LookupModelStream } from "./lookup-model";
+import { buildLookupMessages, readReplacement, type LookupFindings, type LookupModelStream } from "./lookup-model";
 import type { LookupRulesSource, RuleMatch } from "./lookup-rules";
 import {
   LOOKUP_SOURCE_TIMEOUT_MS,
@@ -37,6 +37,7 @@ export type LookupEvent =
   | { type: "spelling"; suggestions: string[] }
   | ({ type: "names" } & LookupNames)
   | { type: "rules"; rules: Array<Omit<RuleMatch, "passage">> }
+  | { type: "replacement"; text: string }
   | { type: "answer"; delta: string }
   | { type: "error"; source: "speller" | "wikipedia" | "rules" | "model"; reason: string }
   | { type: "done"; remaining: number };
@@ -67,13 +68,16 @@ export type LookupDeps = {
   fetch: LookupFetch;
   /** Null when no rules address is configured. */
   rules: LookupRulesSource | null;
+  /** Slugs of the rules the model reads for every selection, matched or not. */
+  pinnedRules: readonly string[];
   streamAnswer: LookupModelStream;
   clock: LookupClock;
 };
 
 /**
  * One lookup: Speller, Wikipedia and the rules search start together and each emits its event (or its `error`)
- * when it answers; the model's sentence follows as `answer` deltas; `done` is emitted last, whatever failed.
+ * when it answers. The model's answer follows: its first line once, as the `replacement` for the selection, the
+ * rest as `answer` deltas. `done` is emitted last, whatever failed.
  * Aborting `signal` (the client left) stops every outside call and emits nothing more.
  */
 export async function runLookup(
@@ -116,7 +120,7 @@ export async function runLookup(
     );
     const names = source(
       "wikipedia",
-      withDeadline(clock, LOOKUP_SOURCE_TIMEOUT_MS, signal, (stop) => fetchNames(deps.fetch, request.text, stop)),
+      fetchNames(deps.fetch, clock, request.text, signal),
       (answer) => {
         found.names = answer;
         return { type: "names", ...answer };
@@ -127,6 +131,7 @@ export async function runLookup(
       (async () => {
         if (!rules) throw new LookupSourceError("unconfigured");
         const index = await withDeadline(clock, LOOKUP_SOURCE_TIMEOUT_MS, signal, () => rules.index());
+        found.pinned = index.pinned(deps.pinnedRules);
         // What the selection finds as written (misspellings tolerated) is used at once, by the model too.
         const alone = index.search(request.text);
         found.rules = alone;
@@ -146,23 +151,47 @@ export async function runLookup(
     await Promise.race([Promise.all([spelling, matches]), cap]);
     cancelCap();
 
+    const modelFailed = (reason: string) => {
+      // stderr, away from the analytics log on stdout; a short code, never request or answer text.
+      console.error(`[helper-lookup] model failed: ${reason}`);
+      send({ type: "error", source: "model", reason });
+    };
     const answer = signal.aborted
       ? Promise.resolve()
       : withDeadline(clock, LOOKUP_MODEL_TIMEOUT_MS, signal, async (stop) => {
           let answered = false;
+          /** The first line while it is still arriving; null once it has been sent. */
+          let firstLine: string | null = "";
+          let explaining = false;
+          const replace = (line: string) => {
+            const text = readReplacement(line, request.text);
+            if (text === null) modelFailed("bad_replacement");
+            else send({ type: "replacement", text });
+          };
           const messages = buildLookupMessages(request.text, request.context, found);
           for await (const delta of deps.streamAnswer({ apiKey: deps.apiKey, model: deps.model, messages, signal: stop })) {
             if (stop.aborted) return;
             answered ||= !!delta;
-            if (delta) send({ type: "answer", delta });
+            let rest = delta;
+            if (firstLine !== null) {
+              firstLine += delta;
+              const end = firstLine.indexOf("\n");
+              if (end < 0) continue;
+              replace(firstLine.slice(0, end));
+              rest = firstLine.slice(end + 1);
+              firstLine = null;
+            }
+            // The explanation starts at its first visible character.
+            if (!explaining) rest = rest.trimStart();
+            if (!rest) continue;
+            explaining = true;
+            send({ type: "answer", delta: rest });
           }
           if (!answered) throw new LookupSourceError("empty");
+          // No line break at all: the whole answer is the replacement.
+          if (firstLine !== null) replace(firstLine);
         }).catch((error) => {
-          if (signal.aborted) return;
-          const reason = failureReason(error);
-          // stderr, away from the analytics log on stdout; a short code, never request or answer text.
-          console.error(`[helper-lookup] model failed: ${reason}`);
-          send({ type: "error", source: "model", reason });
+          if (!signal.aborted) modelFailed(failureReason(error));
         });
     await Promise.all([spelling, names, matches, answer]);
   } finally {

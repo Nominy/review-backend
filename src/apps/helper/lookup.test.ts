@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout, spyOn }
 import { createApp, type CreatedApp } from "../../app";
 import { config } from "../../config";
 import { lookupEventStream, runLookup, type LookupEvent } from "./lookup";
-import { LOOKUP_RULE_TEXTS_HEADING, LOOKUP_SYSTEM_PROMPT, openRouterAnswerStream } from "./lookup-model";
+import { LOOKUP_PINNED_RULES_HEADING, LOOKUP_RULE_TEXTS_HEADING, LOOKUP_SYSTEM_PROMPT, openRouterAnswerStream } from "./lookup-model";
 import { RulesIndex, type WikiRule } from "./lookup-rules";
 import { helperLookupRouteOptions } from "./lookup-routes";
-import { LookupSourceError, fetchNames, type LookupClock, type LookupFetch } from "./lookup-sources";
+import { LookupSourceError, fetchNames, systemClock, type LookupClock, type LookupFetch } from "./lookup-sources";
 
 const EXTENSION_ORIGIN = "chrome-extension://dldjgploldmldipplklepcpjdjhehald";
 const SERVER_KEY = "appeal-server-key-fixture";
@@ -108,7 +108,7 @@ type Run = {
   finished: Promise<void>;
 };
 
-function start(text: string, configured = true): Run {
+function start(text: string, options: { configured?: boolean; pinnedRules?: string[] } = {}): Run {
   const run: Omit<Run, "finished"> = {
     clock: new ManualClock(),
     events: [],
@@ -129,7 +129,8 @@ function start(text: string, configured = true): Run {
       apiKey: SERVER_KEY,
       model: "test/lookup-model",
       clock: run.clock,
-      rules: configured ? { index: () => run.rules.promise } : null,
+      rules: options.configured === false ? null : { index: () => run.rules.promise },
+      pinnedRules: options.pinnedRules ?? [],
       fetch: (url, init) => {
         run.signals.push(init!.signal!);
         return url.startsWith("https://speller.yandex.net/") ? run.speller.promise : run.wikipedia.promise;
@@ -138,7 +139,8 @@ function start(text: string, configured = true): Run {
         run.signals.push(signal);
         const [, user] = messages;
         const content = String(user.content);
-        const texts = content.indexOf(`\n\n${LOOKUP_RULE_TEXTS_HEADING}`);
+        const headings = [LOOKUP_RULE_TEXTS_HEADING, LOOKUP_PINNED_RULES_HEADING].map((heading) => content.indexOf(`\n\n${heading}`)).filter((at) => at >= 0);
+        const texts = headings.length ? Math.min(...headings) : -1;
         run.asked.push(JSON.parse(content.slice(content.indexOf("{"), texts < 0 ? undefined : texts)));
         run.ruleTexts.push(texts < 0 ? "" : content.slice(texts + 2));
         signal.addEventListener("abort", () => run.answer.reject(new Error("aborted")));
@@ -165,7 +167,7 @@ describe("Helper lookup: one lookup, source by source", () => {
     run.speller.resolve(spelled("все-таки"));
     await settle();
     expect(types(run)).toEqual(["names", "rules", "spelling"]);
-    run.answer.resolve(["Пишется ", "«всё-таки»."]);
+    run.answer.resolve(["всё-", "таки\nПравило «Частицы", " через дефис»."]);
     await run.finished;
     expect(run.events).toEqual([
       { type: "names", suggestion: null, titles: [{ title: "Всё-таки", url: `https://ru.wikipedia.org/wiki/${encodeURIComponent("Всё-таки")}` }] },
@@ -180,8 +182,9 @@ describe("Helper lookup: one lookup, source by source", () => {
         }]
       },
       { type: "spelling", suggestions: [] },
-      { type: "answer", delta: "Пишется " },
-      { type: "answer", delta: "«всё-таки»." },
+      { type: "replacement", text: "всё-таки" },
+      { type: "answer", delta: "Правило «Частицы" },
+      { type: "answer", delta: " через дефис»." },
       { type: "done", remaining: 299 }
     ]);
 
@@ -191,13 +194,13 @@ describe("Helper lookup: one lookup, source by source", () => {
     await settle();
     late.rules.resolve(INDEX);
     await settle();
-    late.answer.resolve(["Пишется «всё-таки»."]);
+    late.answer.resolve(["всё-таки\nПравило «Частицы через дефис»."]);
     await settle();
-    expect(types(late)).toEqual(["spelling", "rules", "answer"]);
+    expect(types(late)).toEqual(["spelling", "rules", "replacement", "answer"]);
     late.wikipedia.resolve(articles("все таки", "Всё-таки", "Все-таки (фильм)", "Всё-таки она вертится", "И всё-таки, четвёртая"));
     await late.finished;
-    expect(types(late)).toEqual(["spelling", "rules", "answer", "names", "done"]);
-    expect(late.events[3]).toMatchObject({
+    expect(types(late)).toEqual(["spelling", "rules", "replacement", "answer", "names", "done"]);
+    expect(late.events[4]).toMatchObject({
       suggestion: "все таки",
       titles: [{ title: "Всё-таки" }, { title: "Все-таки (фильм)" }, { title: "Всё-таки она вертится" }]
     });
@@ -226,9 +229,9 @@ describe("Helper lookup: one lookup, source by source", () => {
     await settle();
     slow.wikipedia.resolve(articles(null));
     await settle();
-    slow.answer.resolve(["Пишется «всё-таки»."]);
+    slow.answer.resolve(["всё-таки\nПравило «Частицы через дефис»."]);
     await slow.finished;
-    expect(types(slow)).toEqual(["rules", "spelling", "names", "answer", "done"]);
+    expect(types(slow)).toEqual(["rules", "spelling", "names", "replacement", "answer", "done"]);
     expect(slow.asked).toHaveLength(1);
 
     // A misspelled word the rules contain is found without Speller, so the model has the rule at 400 ms.
@@ -257,11 +260,11 @@ describe("Helper lookup: one lookup, source by source", () => {
       wikipedia: { status: "unavailable" },
       rules: { status: "ok", matches: [{ title: "Трудные слова" }] }
     });
-    quick.answer.resolve(["Пишется «прецедент»."]);
+    quick.answer.resolve(["прецедент\nПравило «Трудные слова»."]);
     await settle();
     await quick.clock.pass(1500);
     await quick.finished;
-    expect(types(quick)).toEqual(["spelling", "rules", "answer", "error:wikipedia:timeout", "done"]);
+    expect(types(quick)).toEqual(["spelling", "rules", "replacement", "answer", "error:wikipedia:timeout", "done"]);
 
     // Wikipedia is used when it is in by then.
     const named = start("Шварцнегер");
@@ -277,7 +280,7 @@ describe("Helper lookup: one lookup, source by source", () => {
       wikipedia: { status: "ok", suggestion: "шварценеггер", titles: ["Шварценеггер, Арнольд"] },
       rules: { status: "ok", matches: [] }
     }]);
-    named.answer.resolve(["Пишется «Шварценеггер»; правила проекта этот случай не описывают."]);
+    named.answer.resolve(["Шварценеггер\nНормативное написание; правила проекта этот случай не описывают."]);
     await named.finished;
     expect(named.events.slice(0, 3)).toEqual([
       {
@@ -302,9 +305,9 @@ describe("Helper lookup: one lookup, source by source", () => {
       expect(run.events).toEqual([{ type: "error", source: "speller", reason: "http_503" }, { type: "rules", rules: [PRECEDENT_RULE] }]);
       run.wikipedia.reject(new TypeError("socket closed"));
       await settle();
-      run.answer.resolve(["Пишется «прецедент»."]);
+      run.answer.resolve(["прецедент\nПравило «Трудные слова»."]);
       await run.finished;
-      expect(types(run)).toEqual(["error:speller:http_503", "rules", "error:wikipedia:network", "answer", "done"]);
+      expect(types(run)).toEqual(["error:speller:http_503", "rules", "error:wikipedia:network", "replacement", "answer", "done"]);
       expect(run.asked[0]).toMatchObject({ spelling: { status: "unavailable" }, rules: { status: "ok" } });
 
       const broken = start("все-таки");
@@ -352,15 +355,15 @@ describe("Helper lookup: one lookup, source by source", () => {
   });
 
   it("contract C-LOOKUP-1: without a rules address the rules source reports unconfigured and the rest works", async () => {
-    const run = start("все-таки", false);
+    const run = start("все-таки", { configured: false });
     await settle();
     expect(run.events).toEqual([{ type: "error", source: "rules", reason: "unconfigured" }]);
     run.speller.resolve(spelled("все-таки"));
     run.wikipedia.resolve(articles(null, "Всё-таки"));
     await settle();
-    run.answer.resolve(["Пишется «всё-таки»."]);
+    run.answer.resolve(["всё-таки\nНормативное написание."]);
     await run.finished;
-    expect(types(run).sort()).toEqual(["answer", "done", "error:rules:unconfigured", "names", "spelling"]);
+    expect(types(run).sort()).toEqual(["answer", "done", "error:rules:unconfigured", "names", "replacement", "spelling"]);
     expect(run.events.at(-1)).toEqual({ type: "done", remaining: 299 });
     expect(run.asked[0].rules).toEqual({ status: "unavailable" });
   });
@@ -414,14 +417,20 @@ describe("Helper lookup: one lookup, source by source", () => {
   });
 
   it("contract C-LOOKUP-5: names carry only a suggestion and titles that resemble the selection, and the model gets only those", async () => {
-    const names = (text: string, answer: Response) => fetchNames(async () => answer, text, new AbortController().signal);
+    // The first answer is Wikipedia's to the selection; `again` is its answer when the suggestion is searched too.
+    const names = (text: string, answer: Response, again = articles(null)) => {
+      const answers = [answer, again];
+      return fetchNames(async () => answers.shift()!, systemClock(), text, new AbortController().signal);
+    };
     const titles = async (text: string, answer: Response) => (await names(text, answer)).titles.map((page) => page.title);
     // Live noise: articles that merely contain the misspelling, or have nothing to do with the word.
     expect(await names("координально", articles(null, "Координаты", "Система координат", "Координационное число"))).toEqual({ suggestion: null, titles: [] });
     expect(await names("ихний", articles(null, "Маяковский, Владимир Владимирович"))).toEqual({ suggestion: null, titles: [] });
     expect(await names("эщкере", articles(null, "Бурка", "Адыги"))).toEqual({ suggestion: null, titles: [] });
-    // `претендент` is one letter from `прецендент`, so the suggestion stays; the unrelated article goes.
+    // `претендент` is one letter from `прецендент`, so the suggestion stays, and brings its own article; the unrelated one goes.
     expect(await names("прецендент", articles("претендент", "Украинофобия"))).toEqual({ suggestion: "претендент", titles: [] });
+    expect((await names("прецендент", articles("претендент", "Украинофобия"), articles(null, "Претендент", "Украинофобия"))).titles.map((page) => page.title))
+      .toEqual(["Претендент"]);
     expect(await titles("прецендент", articles("прецедент", "Прецедент", "Судебный прецедент", "Украинофобия"))).toEqual(["Прецедент", "Судебный прецедент"]);
 
     // Misspelled names keep their articles: two letters in a long word, one in a short one, words in any order.
@@ -461,6 +470,194 @@ describe("Helper lookup: one lookup, source by source", () => {
     expect(run.ruleTexts).toEqual([""]);
     run.client.abort();
     await run.finished;
+  });
+
+  it("contract C-LOOKUP-5: a kept suggestion without a resembling title is searched once more, within the same 1.5 s", async () => {
+    type Search = { query: string; signal: AbortSignal };
+    /** A Wikipedia that answers its searches, in order, with `answers`; the searches it got are recorded. */
+    const wikipedia = (...answers: Array<Response | Promise<Response> | Error>) => {
+      const searches: Search[] = [];
+      const fetch: LookupFetch = async (url, init) => {
+        searches.push({ query: new URL(url).searchParams.get("srsearch")!, signal: init!.signal! });
+        const answer = answers[searches.length - 1];
+        if (answer instanceof Error) throw answer;
+        return answer;
+      };
+      return { fetch, searches };
+    };
+    const never = new AbortController().signal;
+
+    // Live: the suggestion came in lower case and with е, and no article with it.
+    const volcano = wikipedia(articles("эйяфьядлайекюдль", "Исландия"), articles(null, "Исландия", "Эйяфьядлайёкюдль", "Эйяфьядлайёкюдль (ледник)"));
+    expect(await fetchNames(volcano.fetch, systemClock(), "Эйяфьядлайокудль", never)).toEqual({
+      suggestion: "эйяфьядлайекюдль",
+      titles: [{ title: "Эйяфьядлайёкюдль", url: `https://ru.wikipedia.org/wiki/${encodeURIComponent("Эйяфьядлайёкюдль")}` }]
+    });
+    expect(volcano.searches.map((search) => search.query)).toEqual(["Эйяфьядлайокудль", "эйяфьядлайекюдль"]);
+
+    // One request is enough when a title passed, when there is no suggestion, and when the suggestion was dropped.
+    for (const [text, answer] of [
+      ["Шварцнегер", articles("шварценеггер", "Шварценеггер, Арнольд")],
+      ["Киану Ривс", articles(null, "Матрица (фильм)")],
+      ["ихний", articles("зимний", "Маяковский, Владимир Владимирович")]
+    ] as const) {
+      const once = wikipedia(answer, articles(null, "Не должно быть запрошено"));
+      await fetchNames(once.fetch, systemClock(), text, never);
+      expect({ text, searches: once.searches.length }).toEqual({ text, searches: 1 });
+    }
+
+    // A second search that fails or finds nothing about the word leaves the suggestion without a title.
+    for (const again of [new Response("busy", { status: 503 }), articles(null, "Исландия"), new TypeError("socket closed")]) {
+      const failed = wikipedia(articles("эйяфьядлайекюдль"), again);
+      expect(await fetchNames(failed.fetch, systemClock(), "Эйяфьядлайокудль", never)).toEqual({ suggestion: "эйяфьядлайекюдль", titles: [] });
+      expect(failed.searches).toHaveLength(2);
+    }
+
+    // Both searches share the 1.5 s: the second gets what the first left, and is given up when that runs out.
+    const clock = new ManualClock();
+    const first = Promise.withResolvers<Response>();
+    const slow = wikipedia(first.promise, Promise.withResolvers<Response>().promise);
+    const settled: unknown[] = [];
+    const pending = fetchNames(slow.fetch, clock, "Эйяфьядлайокудль", never);
+    void pending.then((answer) => settled.push(answer));
+    await clock.pass(1000);
+    first.resolve(articles("эйяфьядлайекюдль"));
+    await settle();
+    expect(slow.searches).toHaveLength(2);
+    await clock.pass(499);
+    expect(settled).toEqual([]);
+    expect(slow.searches[1].signal.aborted).toBe(false);
+    await clock.pass(1);
+    expect(settled).toEqual([{ suggestion: "эйяфьядлайекюдль", titles: [] }]);
+    expect(slow.searches[1].signal.aborted).toBe(true);
+    // A first search that itself takes the whole 1.5 s is the source's timeout, and nothing is searched again.
+    const silent = wikipedia(Promise.withResolvers<Response>().promise);
+    const timedOut = fetchNames(silent.fetch, clock, "Эйяфьядлайокудль", never).catch((error) => error);
+    await clock.pass(1500);
+    expect(await timedOut).toMatchObject({ reason: "timeout" });
+    expect(silent.searches).toHaveLength(1);
+  });
+
+  /** The events the model's deltas produce in a lookup of `text` whose three sources have already answered. */
+  async function modelEvents(text: string, deltas: string[]): Promise<LookupEvent[]> {
+    const run = start(text);
+    run.speller.resolve(spelled(text));
+    await settle();
+    run.wikipedia.resolve(articles(null));
+    await settle();
+    run.rules.resolve(INDEX);
+    await settle();
+    expect(types(run)).toEqual(["spelling", "names", "rules"]);
+    run.answer.resolve(deltas);
+    await run.finished;
+    expect(run.events.at(-1)).toEqual({ type: "done", remaining: 299 });
+    return run.events.slice(3, -1);
+  }
+
+  it("contract C-LOOKUP-6: the first line of the model's answer is sent once as the replacement, before any answer delta", async () => {
+    // Split in mid-word, the line break opening a later delta.
+    expect(await modelEvents("Шварцнегера", ["Шварце", "неггера", "\nНорма", "тивное написание."])).toEqual([
+      { type: "replacement", text: "Шварценеггера" },
+      { type: "answer", delta: "Норма" },
+      { type: "answer", delta: "тивное написание." }
+    ]);
+    // The line break inside a delta; blank lines and spaces before the explanation are not part of it.
+    expect(await modelEvents("координально", ["кардинально\n\n  Нормативное ", "написание."])).toEqual([
+      { type: "replacement", text: "кардинально" },
+      { type: "answer", delta: "Нормативное " },
+      { type: "answer", delta: "написание." }
+    ]);
+    expect(await modelEvents("координально", [" кардинально \r\n", "\n ", "Нормативное написание.\nВторая строка."])).toEqual([
+      { type: "replacement", text: "кардинально" },
+      { type: "answer", delta: "Нормативное написание.\nВторая строка." }
+    ]);
+    // No line break at all: the whole answer is the replacement, and there is no explanation.
+    expect(await modelEvents("прецендент", ["преце", "дент"])).toEqual([{ type: "replacement", text: "прецедент" }]);
+    expect(await modelEvents("прецендент", ["прецедент\n"])).toEqual([{ type: "replacement", text: "прецедент" }]);
+  });
+
+  it("contract C-LOOKUP-6: the replacement is bare text of at most 300 characters, or the model's error bad_replacement", async () => {
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const replacement = async (text: string, line: string) => (await modelEvents(text, [`${line}\nПояснение.`]))[0];
+      // One pair of backticks or quotes around the whole line is the model's, not the transcript's.
+      expect(await replacement("двадцать процентов", "`20 % {СКАЗ: двадцать процентов}`")).toEqual({ type: "replacement", text: "20 % {СКАЗ: двадцать процентов}" });
+      expect(await replacement("Шварцнегер", "«Шварценеггер»")).toEqual({ type: "replacement", text: "Шварценеггер" });
+      expect(await replacement("координально", '"кардинально"')).toEqual({ type: "replacement", text: "кардинально" });
+      expect(await replacement("ихний", "'ихний'")).toEqual({ type: "replacement", text: "ихний" });
+      // Quotes the selection has itself, and quotes that are not one pair around everything, stay.
+      expect(await replacement("«Мастер и Маргорита»", "«Мастер и Маргарита»")).toEqual({ type: "replacement", text: "«Мастер и Маргарита»" });
+      expect(await replacement("Война и мир и Идеот", "«Война и мир» и «Идиот»")).toEqual({ type: "replacement", text: "«Война и мир» и «Идиот»" });
+      expect(await replacement("прецендент", "п".repeat(300))).toEqual({ type: "replacement", text: "п".repeat(300) });
+      expect(logged).not.toHaveBeenCalled();
+
+      // An empty or overlong first line is never offered for insertion; the explanation is still streamed.
+      const failed: LookupEvent[] = [{ type: "error", source: "model", reason: "bad_replacement" }, { type: "answer", delta: "Пояснение." }];
+      expect(await modelEvents("прецендент", ["  \n", "Пояснение."])).toEqual(failed);
+      expect(await modelEvents("прецендент", ["``\nПояснение."])).toEqual(failed);
+      expect(await modelEvents("прецендент", ["п".repeat(301), "\nПояснение."])).toEqual(failed);
+      expect(await modelEvents("прецендент", ["п".repeat(200), "п".repeat(200)])).toEqual([failed[0]]);
+      expect(logged.mock.calls.map(([line]) => line)).toEqual(Array(4).fill("[helper-lookup] model failed: bad_replacement"));
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("contract C-LOOKUP-3: rules that apply to every word are always given to the model, and are in the rules event only when they matched", async () => {
+    const opening = "Букву ё пишем только в именах собственных и там, где без неё слово читается иначе.";
+    const yo: WikiRule = {
+      slug: "буква-ё",
+      title: "Буква ё",
+      section: "Орфография",
+      order: 0,
+      body: ["# Буква ё", opening, ...Array.from({ length: 12 }, (_, line) => `Уточнение ${line + 1}: в остальных словах пишем е, как принято в обычном тексте проекта.`)].join("\n\n")
+    };
+    const index = new RulesIndex([yo, ...RULES]);
+    // A slug the wiki does not have is skipped without a word.
+    const run = start("скрупулезно", { pinnedRules: ["нет-такого-правила", "буква-ё"] });
+    run.speller.resolve(spelled("скрупулезно", "скрупулёзно"));
+    await settle();
+    run.rules.resolve(index);
+    await settle();
+    expect(run.events).toEqual([{ type: "spelling", suggestions: ["скрупулёзно"] }, { type: "rules", rules: [] }]);
+    expect(run.asked[0].rules).toEqual({ status: "ok", matches: [] });
+    const [heading, rule, ...more] = run.ruleTexts[0].split("\n\n");
+    expect(heading).toBe("Общие правила проекта, действуют всегда:");
+    expect(more).toEqual([]);
+    const [title, ...text] = rule.split("\n");
+    expect(title).toBe("--- Общее правило: «Буква ё» (раздел «Орфография») ---");
+    // From its start, cut to 900 characters, the cut marked.
+    expect(text[0]).toBe(opening);
+    expect(text.at(-1)).toBe("…");
+    expect(text.join("\n").length).toBeLessThanOrEqual(900);
+    expect(text.join("\n").length).toBeGreaterThan(750);
+    run.client.abort();
+    await run.finished;
+
+    // When the selection also finds the rule, it is in the rules event like any match, and still under its own heading.
+    const matched = start("буква", { pinnedRules: ["буква-ё"] });
+    matched.rules.resolve(index);
+    await matched.clock.pass(400);
+    const [rules] = matched.events;
+    if (rules.type !== "rules") throw new Error("the rules event comes first");
+    expect(rules.rules.map((found) => found.slug)).toEqual(["буква-ё", "trudnye-slova"]);
+    expect(matched.ruleTexts[0].split("\n\n").map((block) => block.split("\n")[0])).toEqual([
+      "Тексты правил проекта:",
+      "--- Правило 1: «Буква ё» (раздел «Орфография») ---",
+      "--- Правило 2: «Трудные слова» (раздел «Орфография») ---",
+      "Общие правила проекта, действуют всегда:",
+      "--- Общее правило: «Буква ё» (раздел «Орфография») ---"
+    ]);
+    matched.client.abort();
+    await matched.finished;
+
+    // No pinned slugs: nothing but the matches.
+    const plain = start("буква");
+    plain.rules.resolve(index);
+    await plain.clock.pass(400);
+    expect(plain.ruleTexts[0]).not.toContain("Общие правила");
+    plain.client.abort();
+    await plain.finished;
   });
 
   it("stops every outside call and sends nothing more when the client goes away", async () => {
@@ -533,7 +730,9 @@ function completion(...deltas: string[]): Response {
 
 const realFetch = globalThis.fetch;
 const previousTestMode = config.openRouterTestMode;
-const ANSWER = ["Пишется «преце", "дент». Правило «Трудные слова» требует писать без лишних букв."];
+/** The model's deltas: the replacement split in mid-word, its line break inside a delta, then the explanation. */
+const ANSWER = ["преце", "дент\nПравило «Трудные слова»: без", " лишних букв."];
+const EXPLANATION = ["Правило «Трудные слова»: без", " лишних букв."];
 let server: CreatedApp;
 let base: string;
 let outsideCalls: Array<{ url: string; headers: Headers; body: string }>;
@@ -557,7 +756,7 @@ function serve(options: Parameters<typeof createApp>[0] = {}) {
   server = createApp({
     helperAppealApiKey: SERVER_KEY,
     ...options,
-    helperLookup: { fetch: outsideFetch, rulesBaseUrl: "http://wiki.test", model: "test/lookup-model", ...options.helperLookup }
+    helperLookup: { fetch: outsideFetch, rulesBaseUrl: "http://wiki.test", model: "test/lookup-model", pinnedRules: [], ...options.helperLookup }
   }).listen({ port: 0, hostname: "127.0.0.1" });
   base = `http://127.0.0.1:${server.server!.port}`;
 }
@@ -623,12 +822,15 @@ describe("Helper lookup over served HTTP", () => {
           { title: "Судебный прецедент", url: `https://ru.wikipedia.org/wiki/${encodeURIComponent("Судебный_прецедент")}` }
         ]
       },
+      { type: "replacement", text: "прецедент" },
       { type: "rules", rules: [PRECEDENT_RULE] },
       { type: "spelling", suggestions: ["прецедент"] }
     ]);
     expect(events.at(-1)).toEqual({ type: "done", remaining: 299 });
-    // The sentence arrives in the model's own pieces, whatever the network did to them.
-    expect(events.flatMap((event) => (event.type === "answer" ? [event.delta] : []))).toEqual(ANSWER);
+    // The replacement comes once, whole, before the explanation, which arrives in the model's own pieces.
+    expect(events.flatMap((event) => (event.type === "answer" ? [event.delta] : []))).toEqual(EXPLANATION);
+    const order = events.map((event) => event.type);
+    expect(order.indexOf("replacement")).toBeLessThan(order.indexOf("answer"));
 
     const urls = outsideCalls.map((call) => call.url);
     expect(urls).toContain(`https://speller.yandex.net/services/spellservice.json/checkText?lang=ru&text=${encodeURIComponent("прецендент")}`);
@@ -775,11 +977,46 @@ describe("Helper lookup over served HTTP", () => {
       { type: "done", remaining: 299 },
       { type: "error", source: "rules", reason: "unconfigured" },
       expect.objectContaining({ type: "names", suggestion: "прецедент" }),
+      { type: "replacement", text: "прецедент" },
       { type: "spelling", suggestions: ["прецедент"] }
     ]);
     expect(events.at(-1)?.type).toBe("done");
-    expect(events.flatMap((event) => (event.type === "answer" ? [event.delta] : []))).toEqual(ANSWER);
+    expect(events.flatMap((event) => (event.type === "answer" ? [event.delta] : []))).toEqual(EXPLANATION);
     expect(outsideCalls.some((call) => call.url.startsWith("http://wiki.test/"))).toBe(false);
+  });
+
+  it("contract C-LOOKUP-3: HELPER_LOOKUP_PINNED_RULES names the rules every lookup gives the model: unset the ё rule, empty none", async () => {
+    const previous = config.helperLookupPinnedRules;
+    const userMessage = async () => {
+      outsideCalls = [];
+      const events = await eventsOf(await post(lookup()));
+      // The rules event holds what the selection found, whatever is pinned.
+      expect(events.find((event) => event.type === "rules")).toEqual({ type: "rules", rules: [PRECEDENT_RULE] });
+      return String(JSON.parse(calledModel()[0].body).messages[1].content);
+    };
+    const pinned = () => helperLookupRouteOptions(SERVER_KEY, Date.now, { rulesBaseUrl: "" }).pinnedRules;
+    try {
+      config.helperLookupPinnedRules = undefined;
+      expect(pinned()).toEqual(["буква-ё"]);
+      config.helperLookupPinnedRules = " defis-chasticy , нет-такого,, ";
+      expect(pinned()).toEqual(["defis-chasticy", "нет-такого"]);
+      serve({ helperLookup: { pinnedRules: undefined } });
+      const withPinned = await userMessage();
+      expect(withPinned).toContain("\n\nТексты правил проекта:\n\n--- Правило 1: «Трудные слова» (раздел «Орфография») ---\n");
+      expect(withPinned).toEndWith(
+        "\n\nОбщие правила проекта, действуют всегда:\n\n--- Общее правило: «Частицы через дефис» (раздел «Орфография») ---\nЧастица -таки пишется через дефис: всё-таки."
+      );
+
+      config.helperLookupPinnedRules = "";
+      expect(pinned()).toEqual([]);
+      serve({ helperLookup: { pinnedRules: undefined } });
+      const without = await userMessage();
+      expect(without).toContain("Тексты правил проекта:");
+      expect(without).not.toContain("Общие правила проекта");
+      expect(without).not.toContain("Частица -таки");
+    } finally {
+      config.helperLookupPinnedRules = previous;
+    }
   });
 
   it("a client that disconnects stops the served lookup before the model is asked", async () => {

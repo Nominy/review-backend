@@ -10,6 +10,8 @@ export const LOOKUP_EXCERPT_MAX_CHARS = 300;
 /** How much of a matched rule the model reads: of the best match, and of each other one. */
 const TOP_PASSAGE_MAX_CHARS = 1500;
 const PASSAGE_MAX_CHARS = 700;
+/** How much the model reads of a rule that applies to every word. */
+const PINNED_PASSAGE_MAX_CHARS = 900;
 const MAX_MATCHES = 3;
 const WIKI_CALL_TIMEOUT_MS = 3000;
 const WIKI_PARALLEL_CALLS = 8;
@@ -41,6 +43,8 @@ export type RuleMatch = {
   /** For the model only: the whole rule when it is short enough, otherwise the lines around the match. */
   passage: string;
 };
+/** A rule given to the model whatever the selection is. */
+export type PinnedRule = Pick<RuleMatch, "title" | "section" | "passage">;
 
 const HTML_TAG = /<\/?(?:br|b|i|u|s|em|strong|span|div|p|a|sup|sub|mark|code|kbd|small|del|ins|details|summary|img|table|thead|tbody|tr|td|th|ul|ol|li|h[1-6]|hr|font|center)(?:\s[^>]*)?\/?>/gi;
 
@@ -201,6 +205,17 @@ export class RulesIndex {
 
   get size(): number {
     return this.rules.length;
+  }
+
+  /** The rules with these slugs, for the model: each from its start, cut to 900 characters. A slug the wiki does not have is skipped. */
+  pinned(slugs: readonly string[]): PinnedRule[] {
+    return slugs.flatMap((slug) => {
+      const wanted = slug.normalize("NFC").toLowerCase();
+      const rule = this.rules.find((known) => known.slug.normalize("NFC").toLowerCase() === wanted);
+      return rule?.lines.length
+        ? [{ title: rule.title, section: rule.section, passage: rulePassage(rule.lines, 0, 0, 0, PINNED_PASSAGE_MAX_CHARS) }]
+        : [];
+    });
   }
 
   /** True when the rules contain every word of the text as written (е/ё and hyphens aside): nothing in it can be a misspelling of a rule word. */

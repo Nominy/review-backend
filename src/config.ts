@@ -28,6 +28,8 @@ export const config = {
   /** Loopback address of the rules wiki that `POST /api/helper/lookup` searches; unset leaves lookups without project rules. */
   helperRulesBaseUrl: optionalEnv("HELPER_RULES_BASE_URL", ""),
   helperLookupModel: optionalEnv("HELPER_LOOKUP_MODEL", "anthropic/claude-haiku-5.5"),
+  /** Comma-separated slugs of the rules every Helper lookup gives the model; unset means the ё rule, empty none. */
+  helperLookupPinnedRules: process.env.HELPER_LOOKUP_PINNED_RULES,
   analyticsLogPath: optionalEnv("ANALYTICS_LOG_PATH", "logs/pm2/review-backend.out.log"),
   reviewSessionsDir: optionalEnv("REVIEW_SESSIONS_DIR", "data/review-sessions"),
   reviewSessionRetentionDays: positiveIntegerEnv("REVIEW_SESSION_RETENTION_DAYS", 90),
