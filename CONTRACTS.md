@@ -186,14 +186,16 @@ Guarded by:
 - `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-2: a failed model call is one request, never retried, reported as an error event and still counted`
 
 ## C-LOOKUP-3 — The lookup finds the project rule despite ё, word form and misspelling, from rules kept in memory
-The rules search ignores case, е/ё and hyphens (`все-таки`, `всетаки` and `все таки` find the rule that fixes `всё-таки`), matches word stems, and finds a rule word from a selection one edit away (words of 5 or more letters) or two edits away (8 or more); an unrelated word finds nothing. It returns at most 3 rules, a rule that names the word itself above one that shares its stem, each with the line or sentence around the match (at most 300 characters, markdown removed). The rules are read from the wiki once, kept in memory and refreshed in the background at most every 5 minutes by the index ETag; a lookup never waits for a refresh.
+The rules search ignores case, е/ё and hyphens (`все-таки`, `всетаки` and `все таки` find the rule that fixes `всё-таки`), matches word stems, and finds a rule word from a selection one edit away (words of 6 or more letters) or two edits away (8 or more); an unrelated word finds nothing, a word under 6 letters matches only itself or its own stem, and function words (pronouns, prepositions, particles, conjunctions) and a Speller suggestion that is another word than the selection (`их` for `ихний`) are never searched. It returns at most 3 rules, a rule that names the word itself above one that shares its stem, each with the line or sentence around the match (at most 300 characters, markdown removed); the model reads more of each rule than that, the best match whole up to 1500 characters and each other up to 700. The rules are read from the wiki once, kept in memory and refreshed in the background at most every 5 minutes by the index ETag; a lookup never waits for a refresh.
 Why: transcribers select words as they typed them, often misspelled or without ё, and the project's own rule is the answer they need first; the wiki must not slow a lookup down.
 Guarded by:
 - `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: все-таки finds the rule that fixes всё-таки, however the selection spells it`
 - `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: a selection one or two edits away from a word in the rules finds that rule`
-- `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: an unrelated word finds nothing, and short words are never taken for misspellings`
+- `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: an unrelated word finds nothing, and a word under six letters matches only itself or its own stem`
+- `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: function words, and a Speller suggestion that is another word than the selection, find no rule`
 - `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: a rule that names the word itself ranks above one that shares its stem`
 - `src/apps/helper/lookup-rules.test.ts` — `contract C-LOOKUP-3: loads the index and every rule body once, then refreshes by ETag at most every five minutes without making a request wait`
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-3: the model reads the matched rules at length while the rules event keeps its 300-character excerpt`
 
 ## C-LOOKUP-4 — Helper can look words up from its extension; what leaves the server is fixed, and nothing of a request is logged
 The lookup route answers the Helper extension origin's (and the dashboard's) preflight and POST exactly like the appeal route, without credentials. The selected text goes to Yandex Speller and to Russian Wikipedia; the selection, its context and the matched rule text go to the model provider (OpenRouter); the install id and the client address go to no outside service, and the rules wiki receives nothing of a request. The selection, its context, the install id and the client address are never written to logs or to disk.
@@ -201,3 +203,9 @@ Why: Helper calls the route from `chrome-extension://dldjgploldmldipplklepcpjdjh
 Guarded by:
 - `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-4: answers the Helper extension origin's preflight exactly like the appeal route`
 - `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-4: only the selection goes to Speller and Wikipedia, the context only to the model, the wiki gets nothing of a request, and nothing is logged`
+
+## C-LOOKUP-5 — Names carry only what resembles the selection
+The `names` event and the model get Wikipedia's suggestion only when it resembles the selection, and an article title only when it resembles the selection or that suggestion: every word of the selection of 3 or more letters is in it as written (case, е/ё and hyphens aside), by its stem, or misspelled by one letter (words of 4 or more letters) or two (8 or more). When nothing passes, the event is `{ type: "names", suggestion: null, titles: [] }`.
+Why: Wikipedia's full-text search answers a misspelled word with any article that contains the same misspelling (`Украинофобия` for `прецендент`); shown beside the word, or given to the model, such a title reads as its correct form.
+Guarded by:
+- `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-5: names carry only a suggestion and titles that resemble the selection, and the model gets only those`

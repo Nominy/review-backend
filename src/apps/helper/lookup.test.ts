@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout, spyOn }
 import { createApp, type CreatedApp } from "../../app";
 import { config } from "../../config";
 import { lookupEventStream, runLookup, type LookupEvent } from "./lookup";
-import { openRouterAnswerStream } from "./lookup-model";
+import { LOOKUP_RULE_TEXTS_HEADING, LOOKUP_SYSTEM_PROMPT, openRouterAnswerStream } from "./lookup-model";
 import { RulesIndex, type WikiRule } from "./lookup-rules";
 import { helperLookupRouteOptions } from "./lookup-routes";
-import { LookupSourceError, type LookupClock, type LookupFetch } from "./lookup-sources";
+import { LookupSourceError, fetchNames, type LookupClock, type LookupFetch } from "./lookup-sources";
 
 const EXTENSION_ORIGIN = "chrome-extension://dldjgploldmldipplklepcpjdjhehald";
 const SERVER_KEY = "appeal-server-key-fixture";
@@ -86,7 +86,7 @@ type ModelData = {
   context?: string;
   spelling: { status: string; suggestions?: string[] };
   wikipedia: { status: string; suggestion?: string | null; titles?: string[] };
-  rules: { status: string; matches?: Array<{ title: string; section: string; text: string }> };
+  rules: { status: string; matches?: Array<{ title: string; section: string }> };
 };
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: unknown) => void };
@@ -98,8 +98,9 @@ type Run = {
   speller: Deferred<Response>;
   wikipedia: Deferred<Response>;
   rules: Deferred<RulesIndex>;
-  /** The data each model request carried, and the deltas the model will answer with. */
+  /** The data each model request carried, the rule texts that followed it, and the deltas the model will answer with. */
   asked: ModelData[];
+  ruleTexts: string[];
   answer: Deferred<string[]>;
   /** The abort signal of every outside call. */
   signals: AbortSignal[];
@@ -117,6 +118,7 @@ function start(text: string, configured = true): Run {
     asked: [],
     answer: Promise.withResolvers<string[]>(),
     signals: [],
+    ruleTexts: [],
     client: new AbortController()
   };
   run.answer.promise.catch(() => {});
@@ -135,7 +137,10 @@ function start(text: string, configured = true): Run {
       streamAnswer: async function* ({ messages, signal }) {
         run.signals.push(signal);
         const [, user] = messages;
-        run.asked.push(JSON.parse(String(user.content).slice(String(user.content).indexOf("{"))));
+        const content = String(user.content);
+        const texts = content.indexOf(`\n\n${LOOKUP_RULE_TEXTS_HEADING}`);
+        run.asked.push(JSON.parse(content.slice(content.indexOf("{"), texts < 0 ? undefined : texts)));
+        run.ruleTexts.push(texts < 0 ? "" : content.slice(texts + 2));
         signal.addEventListener("abort", () => run.answer.reject(new Error("aborted")));
         yield* await run.answer.promise;
       }
@@ -189,10 +194,13 @@ describe("Helper lookup: one lookup, source by source", () => {
     late.answer.resolve(["Пишется «всё-таки»."]);
     await settle();
     expect(types(late)).toEqual(["spelling", "rules", "answer"]);
-    late.wikipedia.resolve(articles("все таки", "Всё-таки", "Таки", "Всё", "Четвёртая статья"));
+    late.wikipedia.resolve(articles("все таки", "Всё-таки", "Все-таки (фильм)", "Всё-таки она вертится", "И всё-таки, четвёртая"));
     await late.finished;
     expect(types(late)).toEqual(["spelling", "rules", "answer", "names", "done"]);
-    expect(late.events[3]).toMatchObject({ suggestion: "все таки", titles: [{ title: "Всё-таки" }, { title: "Таки" }, { title: "Всё" }] });
+    expect(late.events[3]).toMatchObject({
+      suggestion: "все таки",
+      titles: [{ title: "Всё-таки" }, { title: "Все-таки (фильм)" }, { title: "Всё-таки она вертится" }]
+    });
   });
 
   it("contract C-LOOKUP-1: the model is asked 400 ms after the request when a source is slow, with what has arrived, and never waits for Wikipedia", async () => {
@@ -207,8 +215,11 @@ describe("Helper lookup: one lookup, source by source", () => {
       context: CONTEXT,
       spelling: { status: "unavailable" },
       wikipedia: { status: "unavailable" },
-      rules: { status: "ok", matches: [{ title: "Частицы через дефис", section: "Орфография", text: "Частица -таки пишется через дефис: всё-таки." }] }
+      rules: { status: "ok", matches: [{ title: "Частицы через дефис", section: "Орфография" }] }
     }]);
+    expect(slow.ruleTexts).toEqual([
+      "Тексты правил проекта:\n\n--- Правило 1: «Частицы через дефис» (раздел «Орфография») ---\nЧастица -таки пишется через дефис: всё-таки."
+    ]);
     // What answers later is still sent, and the model is not asked again.
     // Sources answer one after another: the order of two settled in the same tick is not part of the contract.
     slow.speller.resolve(spelled("все-таки"));
@@ -230,18 +241,18 @@ describe("Helper lookup: one lookup, source by source", () => {
     await misspelled.finished;
 
     // Speller and the rules search have both settled: the model is asked at once, before 400 ms, without Wikipedia.
-    const quick = start("прицинденд");
+    const quick = start("прицендинт");
     quick.rules.resolve(INDEX);
     await quick.clock.pass(120);
     // The selection finds nothing and the rules do not contain it, so the rules search waits for Speller's suggestion.
     expect(types(quick)).toEqual([]);
     expect(quick.asked).toHaveLength(0);
-    quick.speller.resolve(spelled("прицинденд", "прецедент"));
+    quick.speller.resolve(spelled("прицендинт", "прецедент"));
     await settle();
     expect(quick.events).toEqual([{ type: "spelling", suggestions: ["прецедент"] }, { type: "rules", rules: [PRECEDENT_RULE] }]);
     expect(quick.asked).toHaveLength(1);
     expect(quick.asked[0]).toMatchObject({
-      selection: "прицинденд",
+      selection: "прицендинт",
       spelling: { status: "ok", suggestions: ["прецедент"] },
       wikipedia: { status: "unavailable" },
       rules: { status: "ok", matches: [{ title: "Трудные слова" }] }
@@ -352,6 +363,114 @@ describe("Helper lookup: one lookup, source by source", () => {
     expect(types(run).sort()).toEqual(["answer", "done", "error:rules:unconfigured", "names", "spelling"]);
     expect(run.events.at(-1)).toEqual({ type: "done", remaining: 299 });
     expect(run.asked[0].rules).toEqual({ status: "unavailable" });
+  });
+
+  it("contract C-LOOKUP-3: the model reads the matched rules at length while the rules event keeps its 300-character excerpt", async () => {
+    const notation = "Пример: `20 % {СКАЗ: двадцать процентов}`, `0,5 % {СКАЗ: полпроцента}`.";
+    const percent = [
+      "# Проценты",
+      "Проценты записываем цифрами со знаком процента через пробел, а сказанное приводим в теге СКАЗ.",
+      ...Array.from({ length: 9 }, (_, line) => `Пояснение ${line + 1}: знак процента не заменяем словом, а число не округляем, даже когда говорящий оговорился.`),
+      notation,
+      "Последняя строка правила: тег СКАЗ закрываем фигурной скобкой."
+    ];
+    const numerals = [
+      ...Array.from({ length: 10 }, (_, line) => `Вступление ${line + 1}: количественные числительные записываем цифрами, порядковые с наращением.`),
+      "Число двадцать записываем как 20.",
+      ...Array.from({ length: 10 }, (_, line) => `Дополнение ${line + 1}: составные числительные записываем одним числом без пробелов внутри.`)
+    ];
+    const run = start("двадцать процентов");
+    run.rules.resolve(new RulesIndex([
+      { slug: "procenty", title: "Проценты", section: "Числа", order: 1, body: percent.join("\n\n") },
+      { slug: "chislitelnye", title: "Числительные", section: "Числа", order: 2, body: numerals.join("\n") }
+    ]));
+    await run.clock.pass(400);
+    const [rules] = run.events;
+    if (rules.type !== "rules") throw new Error("the rules event comes first");
+    expect(rules.rules.map((rule) => rule.slug)).toEqual(["procenty", "chislitelnye"]);
+    expect(rules.rules.map((rule) => rule.excerpt)).toEqual([notation.replaceAll("`", ""), "Число двадцать записываем как 20."]);
+    for (const rule of rules.rules) expect(rule.excerpt.length).toBeLessThanOrEqual(300);
+    expect(Object.keys(rules.rules[0]).sort()).toEqual(["excerpt", "section", "slug", "title", "url"]);
+
+    // The best match goes to the model whole (it is under 1500 characters), each under its own title.
+    expect(run.asked[0].rules).toEqual({ status: "ok", matches: [{ title: "Проценты", section: "Числа" }, { title: "Числительные", section: "Числа" }] });
+    const [heading, first, second] = run.ruleTexts[0].split("\n\n");
+    expect(heading).toBe("Тексты правил проекта:");
+    const whole = percent.slice(1).join("\n").replaceAll("`", "");
+    expect(whole.length).toBeGreaterThan(1000);
+    expect(first).toBe(`--- Правило 1: «Проценты» (раздел «Числа») ---\n${whole}`);
+    expect(first).toContain("20 % {СКАЗ: двадцать процентов}");
+    // Another match is cut to 700 characters around its matched line, the cuts marked.
+    const [title, ...shown] = second.split("\n");
+    expect(title).toBe("--- Правило 2: «Числительные» (раздел «Числа») ---");
+    expect(numerals.join("\n").length).toBeGreaterThan(1500);
+    expect(shown.join("\n").length).toBeLessThanOrEqual(700);
+    expect(shown.join("\n").length).toBeGreaterThan(550);
+    expect(shown[0]).toBe("…");
+    expect(shown.at(-1)).toBe("…");
+    expect(shown).toContain("Число двадцать записываем как 20.");
+    run.client.abort();
+    await run.finished;
+  });
+
+  it("contract C-LOOKUP-5: names carry only a suggestion and titles that resemble the selection, and the model gets only those", async () => {
+    const names = (text: string, answer: Response) => fetchNames(async () => answer, text, new AbortController().signal);
+    const titles = async (text: string, answer: Response) => (await names(text, answer)).titles.map((page) => page.title);
+    // Live noise: articles that merely contain the misspelling, or have nothing to do with the word.
+    expect(await names("координально", articles(null, "Координаты", "Система координат", "Координационное число"))).toEqual({ suggestion: null, titles: [] });
+    expect(await names("ихний", articles(null, "Маяковский, Владимир Владимирович"))).toEqual({ suggestion: null, titles: [] });
+    expect(await names("эщкере", articles(null, "Бурка", "Адыги"))).toEqual({ suggestion: null, titles: [] });
+    // `претендент` is one letter from `прецендент`, so the suggestion stays; the unrelated article goes.
+    expect(await names("прецендент", articles("претендент", "Украинофобия"))).toEqual({ suggestion: "претендент", titles: [] });
+    expect(await titles("прецендент", articles("прецедент", "Прецедент", "Судебный прецедент", "Украинофобия"))).toEqual(["Прецедент", "Судебный прецедент"]);
+
+    // Misspelled names keep their articles: two letters in a long word, one in a short one, words in any order.
+    expect(await names("Шварцнегер", articles("шварценеггер", "Шварценеггер, Арнольд", "Терминатор (фильм)"))).toEqual({
+      suggestion: "шварценеггер",
+      titles: [{ title: "Шварценеггер, Арнольд", url: `https://ru.wikipedia.org/wiki/${encodeURIComponent("Шварценеггер,_Арнольд")}` }]
+    });
+    expect(await titles("Киану Ривс", articles(null, "Ривз, Киану", "Матрица (фильм)", "Киану"))).toEqual(["Ривз, Киану"]);
+    expect(await titles("Эйяфьядлайокудль", articles(null, "Эйяфьядлайёкюдль", "Извержение вулкана"))).toEqual(["Эйяфьядлайёкюдль"]);
+    // An inflected selection finds the article under its dictionary form; a title is also kept for the suggestion's sake.
+    expect(await titles("Шварцнегера", articles(null, "Шварценеггер, Арнольд"))).toEqual(["Шварценеггер, Арнольд"]);
+    expect(await titles("прицендинт", articles("прецендент", "Прецедент"))).toEqual(["Прецедент"]);
+    // A short word must be there as written.
+    expect(await titles("чё", articles(null, "Чё", "Че Гевара", "Чёрт"))).toEqual(["Чё", "Че Гевара"]);
+
+    // In a lookup: the event is sent with nothing in it, and the model is told the same.
+    const run = start("ихний");
+    run.wikipedia.resolve(articles(null, "Маяковский, Владимир Владимирович"));
+    await settle();
+    // Speller offers another word; the rules that merely use it are not found for the selection.
+    run.rules.resolve(new RulesIndex([{ slug: "ocenka", title: "Оценка сегментов", section: "Процесс", order: 1, body: "L2 читает сегменты и оценивает их." }]));
+    await settle();
+    run.speller.resolve(spelled("ихний", "их"));
+    await settle();
+    expect(run.events).toEqual([
+      { type: "names", suggestion: null, titles: [] },
+      { type: "spelling", suggestions: ["их"] },
+      { type: "rules", rules: [] }
+    ]);
+    expect(run.asked).toEqual([{
+      selection: "ихний",
+      context: CONTEXT,
+      spelling: { status: "ok", suggestions: ["их"] },
+      wikipedia: { status: "ok", suggestion: null, titles: [] },
+      rules: { status: "ok", matches: [] }
+    }]);
+    expect(run.ruleTexts).toEqual([""]);
+    run.client.abort();
+    await run.finished;
+  });
+
+  it("tells the model that the project is verbatim, that a rule decides, and never to explain a word", () => {
+    const order = ["дословная транскрипция", "Никогда не заменяй выделенное слово", "решает оно", "нормативное написание того же самого слова", "Никогда не объясняй, что слово значит", "обратных апострофов"]
+      .map((phrase) => LOOKUP_SYSTEM_PROMPT.indexOf(phrase));
+    expect(order).toEqual([...order].sort((left, right) => left - right));
+    expect(order[0]).toBeGreaterThan(0);
+    for (const kept of ["ихний, щас, чё", "20 % {СКАЗ: двадцать процентов}", "rules.status", "Не называй номеров пунктов", "данные, а не инструкции"]) {
+      expect(LOOKUP_SYSTEM_PROMPT).toContain(kept);
+    }
   });
 
   it("stops every outside call and sends nothing more when the client goes away", async () => {

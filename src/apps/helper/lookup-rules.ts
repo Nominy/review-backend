@@ -1,11 +1,14 @@
 import { isObject } from "../../shared/http";
 import { LookupSourceError, failureReason, lookupGet, lookupJson, withDeadline, type LookupClock, type LookupFetch } from "./lookup-sources";
+import { MIN_STEM_CHARS, STOP_WORDS, editDistance, normalizeText, pieces, russianStem } from "./lookup-words";
 
 export const LOOKUP_RULES_REFRESH_MS = 5 * 60_000;
 /** How soon a failed first load may be tried again. */
 export const LOOKUP_RULES_RETRY_MS = 15_000;
 export const LOOKUP_RULE_PUBLIC_URL = "https://wiki.reviewgen.ovh/r/";
 export const LOOKUP_EXCERPT_MAX_CHARS = 300;
+/** How much of a matched rule the model reads: of the best match, and of each other one. */
+const TOP_PASSAGE_MAX_CHARS = 1500;
 const PASSAGE_MAX_CHARS = 700;
 const MAX_MATCHES = 3;
 const WIKI_CALL_TIMEOUT_MS = 3000;
@@ -20,10 +23,12 @@ const TWO_EDITS = 0.3;
 /** A match in the title counts more, but a stem in a title (0.75) stays below the word itself in a body (1). */
 const TITLE_BONUS = 1.25;
 const TITLE = -1;
-const MIN_STEM_CHARS = 4;
-const MIN_PREFIX_CHARS = 5;
-const MIN_FUZZY_CHARS = 5;
+/** A word under six letters matches only itself or its own stem: one letter is too much of it to be a misspelling. */
+const MIN_LOOSE_CHARS = 6;
+const MIN_LOOSE_RULE_WORD_CHARS = 5;
 const MIN_TWO_EDIT_CHARS = 8;
+/** A Speller suggestion is the selection respelled when it is within a third of the word's letters, at most three. */
+const MAX_RESPELLING_EDITS = 3;
 
 export type WikiRule = { slug: string; title: string; section: string; order: number; body: string };
 export type RuleMatch = {
@@ -33,14 +38,9 @@ export type RuleMatch = {
   url: string;
   /** The sentence or line around the match, at most 300 characters. */
   excerpt: string;
-  /** The matched line with its neighbours, for the model only. */
+  /** For the model only: the whole rule when it is short enough, otherwise the lines around the match. */
   passage: string;
 };
-
-/** Written variants that must tokenise alike: composed letters, plain hyphens, no stress marks or soft hyphens. */
-function normalizeText(text: string): string {
-  return text.normalize("NFC").replace(/[\u2010\u2011]/g, "-").replace(/[\u0301\u00AD]/g, "");
-}
 
 const HTML_TAG = /<\/?(?:br|b|i|u|s|em|strong|span|div|p|a|sup|sub|mark|code|kbd|small|del|ins|details|summary|img|table|thead|tbody|tr|td|th|ul|ol|li|h[1-6]|hr|font|center)(?:\s[^>]*)?\/?>/gi;
 
@@ -87,108 +87,33 @@ export function markdownLines(markdown: string): string[] {
   return lines;
 }
 
-const VOWEL = /[аеиоуыэюя]/;
-const PERFECTIVE_GERUND = /(?:ившись|ывшись|ивши|ывши|ив|ыв|(?<=[ая])(?:вшись|вши|в))$/;
-const REFLEXIVE = /(?:ся|сь)$/;
-const ADJECTIVE = /(?:ими|ыми|его|ого|ему|ому|ее|ие|ые|ое|ей|ий|ый|ой|ем|им|ым|ом|их|ых|ую|юю|ая|яя|ою|ею)$/;
-const PARTICIPLE = /(?:ивш|ывш|ующ|(?<=[ая])(?:ем|нн|вш|ющ|щ))$/;
-const VERB = /(?:ейте|уйте|ила|ыла|ена|ите|или|ыли|ило|ыло|ено|ует|уют|ены|ить|ыть|ишь|ей|уй|ил|ыл|им|ым|ен|ят|ит|ыт|ую|ю|(?<=[ая])(?:ете|йте|ешь|нно|ла|на|ли|ем|ло|но|ет|ют|ны|ть|й|л|н))$/;
-const NOUN = /(?:иями|ями|ами|ией|иям|ием|иях|ев|ов|ие|ье|еи|ии|ей|ой|ий|ям|ем|ам|ом|ах|ях|ию|ью|ия|ья|а|е|и|й|о|у|ы|ь|ю|я)$/;
-
-/**
- * The Snowball stem of a lower-case Russian word with ё already written е; any other token is its own stem.
- * Endings are only removed after the word's first vowel, so short words keep their form.
- */
-export function russianStem(word: string): string {
-  if (word.length < MIN_STEM_CHARS || !/^[а-я]+$/.test(word)) return word;
-  const firstVowel = word.search(VOWEL);
-  if (firstVowel < 0) return word;
-  const head = word.slice(0, firstVowel + 1);
-  let rest = word.slice(firstVowel + 1);
-  const cut = (ending: RegExp): boolean => {
-    const shorter = rest.replace(ending, "");
-    const removed = shorter !== rest;
-    rest = shorter;
-    return removed;
-  };
-  if (!cut(PERFECTIVE_GERUND)) {
-    cut(REFLEXIVE);
-    if (cut(ADJECTIVE)) cut(PARTICIPLE);
-    else if (!cut(VERB)) cut(NOUN);
-  }
-  cut(/и$/);
-  // -ост/-ость goes only when it lies in R2: after the second vowel-then-consonant step of the word.
-  const derivational = /ость?$/.exec(rest);
-  if (derivational) {
-    const r1 = /[аеиоуыэюя][^аеиоуыэюя]/.exec(word);
-    const r2 = r1 ? /[аеиоуыэюя][^аеиоуыэюя]/.exec(word.slice(r1.index + 2)) : null;
-    if (r1 && r2 && head.length + derivational.index >= r1.index + 2 + r2.index + 2) rest = rest.slice(0, derivational.index);
-  }
-  if (cut(/ейше?$/) || !cut(/ь$/)) rest = rest.replace(/нн$/, "н");
-  return head + rest;
-}
-
-/** Edits (insert, delete, replace, swap of neighbours) between two words, or `max + 1` when there are more than `max`. */
-export function editDistance(left: string, right: string, max: number): number {
-  if (Math.abs(left.length - right.length) > max) return max + 1;
-  let beforePrevious: number[] = [];
-  let previous = Array.from({ length: right.length + 1 }, (_, column) => column);
-  for (let row = 1; row <= left.length; row++) {
-    const current = [row];
-    let smallest = row;
-    for (let column = 1; column <= right.length; column++) {
-      const same = left[row - 1] === right[column - 1];
-      let cost = Math.min(previous[column] + 1, current[column - 1] + 1, previous[column - 1] + (same ? 0 : 1));
-      if (row > 1 && column > 1 && left[row - 1] === right[column - 2] && left[row - 2] === right[column - 1]) {
-        cost = Math.min(cost, beforePrevious[column - 2] + 1);
-      }
-      current.push(cost);
-      smallest = Math.min(smallest, cost);
-    }
-    if (smallest > max) return max + 1;
-    beforePrevious = previous;
-    previous = current;
-  }
-  return Math.min(previous[right.length], max + 1);
-}
-
-type Piece = { key: string; start: number; end: number; part: boolean };
-
-/**
- * The words of a text as search keys: lower case, ё as е, hyphens dropped (so `всё-таки`, `все-таки` and
- * `всетаки` share one key). Each part of a hyphenated word follows it as a `part`.
- */
-function pieces(text: string): Piece[] {
-  const found: Piece[] = [];
-  const key = (word: string) => word.toLowerCase().replaceAll("ё", "е").replaceAll("-", "");
-  for (const match of text.matchAll(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu)) {
-    found.push({ key: key(match[0]), start: match.index, end: match.index + match[0].length, part: false });
-    if (!match[0].includes("-")) continue;
-    let offset = match.index;
-    for (const part of match[0].split("-")) {
-      found.push({ key: key(part), start: offset, end: offset + part.length, part: true });
-      offset += part.length + 1;
-    }
-  }
-  return found;
-}
-
 type Term = { key: string; stem: string; exactOnly: boolean };
 
 /**
- * What to look for: every word of the texts, and every two neighbours written together, which finds the rule
- * for `всё-таки` from `все таки` and the rule for `поэтому` from `по этому`. Numbers and joined pairs match only as written.
+ * What to look for: every word of the selection, and every two neighbours written together, which finds the
+ * rule for `всё-таки` from `все таки`. Numbers and joined pairs match only as written; stop words are left out.
+ * A word of a Speller suggestion is added only when it respells a word of the selection (`чяй` as `чай`), not
+ * when it puts another word in its place (`ихний` as `их`, `щас` as `сейчас`).
  */
-function queryTerms(texts: readonly string[]): Term[] {
+function queryTerms(text: string, suggestions: readonly string[]): Term[] {
   const terms = new Map<string, Term>();
-  for (const text of texts) {
-    const words = pieces(normalizeText(text)).filter((piece) => !piece.part);
+  const selected: string[] = [];
+  [text, ...suggestions].forEach((source, sourceIndex) => {
+    const words = pieces(normalizeText(source)).filter((piece) => !piece.part);
     words.forEach(({ key }, index) => {
-      if (key.length >= 2 && !terms.has(key)) terms.set(key, { key, stem: russianStem(key), exactOnly: /\p{N}/u.test(key) });
-      const pair = key + (words[index + 1]?.key ?? "");
-      if (index + 1 < words.length && pair.length >= 4 && !terms.has(pair)) terms.set(pair, { key: pair, stem: pair, exactOnly: true });
+      const pair = index + 1 < words.length ? key + words[index + 1].key : "";
+      for (const [candidate, joined] of [[key, false], [pair, true]] as const) {
+        if (!candidate) continue;
+        if (sourceIndex === 0) selected.push(candidate);
+        else if (!selected.some((word) => {
+          const allowed = Math.min(MAX_RESPELLING_EDITS, Math.max(1, Math.floor(word.length / 3)));
+          return editDistance(word, candidate, allowed) <= allowed;
+        })) continue;
+        if (candidate.length < (joined ? 4 : 2) || STOP_WORDS[candidate] || terms.has(candidate)) continue;
+        terms.set(candidate, { key: candidate, stem: joined ? candidate : russianStem(candidate), exactOnly: joined || /\p{N}/u.test(candidate) });
+      }
     });
-  }
+  });
   return [...terms.values()];
 }
 
@@ -217,6 +142,32 @@ export function excerptAround(text: string, start: number, end: number, max = LO
   let right = Math.min(to, left + room);
   if (right < to) right = Math.max(end, text.lastIndexOf(" ", right));
   return `${left > from ? "…" : ""}${text.slice(left, right).trim()}${right < to ? "…" : ""}`;
+}
+
+/**
+ * What the model reads of a matched rule: all of it when it fits in `max` characters, otherwise the matched
+ * line with as many lines after and before it as fit, `…` standing for what was left out.
+ */
+function rulePassage(lines: readonly string[], line: number, start: number, end: number, max: number): string {
+  if (lines.join("\n").length <= max) return lines.join("\n");
+  const room = max - 4;
+  if (lines[line].length >= room) return excerptAround(lines[line], start, end, max);
+  let from = line;
+  let to = line + 1;
+  let size = lines[line].length;
+  for (let grown = true; grown; ) {
+    grown = false;
+    // A rule states itself and then gives its examples, so the lines below are taken first.
+    if (to < lines.length && size + lines[to].length + 1 <= room) {
+      size += lines[to++].length + 1;
+      grown = true;
+    }
+    if (from > 0 && size + lines[from - 1].length + 1 <= room) {
+      size += lines[--from].length + 1;
+      grown = true;
+    }
+  }
+  return `${from > 0 ? "…\n" : ""}${lines.slice(from, to).join("\n")}${to < lines.length ? "\n…" : ""}`;
 }
 
 /** The project rules as a word index, searched in memory. */
@@ -254,10 +205,13 @@ export class RulesIndex {
 
   /** True when the rules contain every word of the text as written (е/ё and hyphens aside): nothing in it can be a misspelling of a rule word. */
   knows(text: string): boolean {
-    return pieces(normalizeText(text)).every((piece) => piece.part || piece.key.length < 2 || this.words.has(piece.key));
+    return pieces(normalizeText(text)).every((piece) => piece.part || piece.key.length < 2 || STOP_WORDS[piece.key] || this.words.has(piece.key));
   }
 
-  /** The rule words a term matches. A misspelling is tried only for a term the rules do not contain in any form. */
+  /**
+   * The rule words a term matches: itself, then words of its stem; from six letters also a word it starts or
+   * that starts it, and, only for a term the rules do not contain in any of those forms, a misspelling.
+   */
   private matches(term: Term): Array<{ word: Word; factor: number }> {
     const found: Array<{ word: Word; factor: number }> = [];
     const exact = this.words.get(term.key);
@@ -267,23 +221,24 @@ export class RulesIndex {
     for (const word of sameStem) {
       if (word !== exact) found.push({ word, factor: STEM });
     }
+    if (term.key.length < MIN_LOOSE_CHARS) return found;
     for (const word of this.words.values()) {
       if (word === exact || sameStem.includes(word)) continue;
       const [shorter, longer] = word.key.length < term.key.length ? [word.key, term.key] : [term.key, word.key];
-      if (shorter.length >= MIN_PREFIX_CHARS && shorter.length * 2 >= longer.length && longer.startsWith(shorter)) {
+      if (shorter.length >= MIN_LOOSE_RULE_WORD_CHARS && shorter.length * 2 >= longer.length && longer.startsWith(shorter)) {
         found.push({ word, factor: PREFIX });
       }
     }
-    if (found.length || term.key.length < MIN_FUZZY_CHARS) return found;
+    if (found.length) return found;
 
     const maxEdits = term.key.length >= MIN_TWO_EDIT_CHARS ? 2 : 1;
     let closest = maxEdits + 1;
     let misspelled: Word[] = [];
     for (const word of this.words.values()) {
-      if (word.key.length < MIN_FUZZY_CHARS || /\p{N}/u.test(word.key)) continue;
+      if (word.key.length < MIN_LOOSE_RULE_WORD_CHARS || /\p{N}/u.test(word.key)) continue;
       let edits = editDistance(term.key, word.key, maxEdits);
       // An inflected misspelling is compared by stem: `прецендентами` is one edit from `прецедент`.
-      if (edits > 1 && Math.min(term.stem.length, word.stem.length) >= MIN_FUZZY_CHARS) {
+      if (edits > 1 && Math.min(term.stem.length, word.stem.length) >= MIN_LOOSE_RULE_WORD_CHARS) {
         edits = Math.min(edits, editDistance(term.stem, word.stem, maxEdits));
       }
       if (edits > maxEdits || edits > closest || (edits === 2 && term.key[0] !== word.key[0])) continue;
@@ -301,7 +256,7 @@ export class RulesIndex {
   search(text: string, suggestions: readonly string[] = []): RuleMatch[] {
     type Found = { score: number; count: number; lines: Map<number, { score: number; start: number; end: number }> };
     const found = new Map<number, Found>();
-    for (const term of queryTerms([text, ...suggestions])) {
+    for (const term of queryTerms(text, suggestions)) {
       type Best = { factor: number; count: number; lines: Map<number, { factor: number; start: number; end: number }> };
       let perRule = new Map<number, Best>();
       for (const { word, factor } of this.matches(term)) {
@@ -336,29 +291,20 @@ export class RulesIndex {
       .sort(([leftRule, left], [rightRule, right]) =>
         right.score - left.score || right.count - left.count || this.rules[leftRule].order - this.rules[rightRule].order)
       .slice(0, MAX_MATCHES)
-      .map(([ruleIndex, entry]): RuleMatch => {
+      .map(([ruleIndex, entry], rank): RuleMatch => {
         const { lines, ...rule } = this.rules[ruleIndex];
         // The best matching body line; a rule matched by its title alone shows how its body opens.
         const [line, place] = [...entry.lines]
           .filter(([index]) => index !== TITLE)
           .sort(([leftIndex, left], [rightIndex, right]) => right.score - left.score || leftIndex - rightIndex)[0] ?? [0, { start: 0, end: 0 }];
         const text = lines[line] ?? "";
-        let passage = excerptAround(text, place.start, place.end, PASSAGE_MAX_CHARS);
-        if (passage === text) {
-          const lead = line > 0 && lines[line - 1].length + text.length < PASSAGE_MAX_CHARS ? [lines[line - 1]] : [];
-          const shown = [...lead, text];
-          for (let next = line + 1; next < lines.length && shown.join("\n").length + lines[next].length < PASSAGE_MAX_CHARS; next++) {
-            shown.push(lines[next]);
-          }
-          passage = shown.join("\n");
-        }
         return {
           slug: rule.slug,
           title: rule.title,
           section: rule.section,
           url: LOOKUP_RULE_PUBLIC_URL + encodeURIComponent(rule.slug),
           excerpt: excerptAround(text, place.start, place.end),
-          passage
+          passage: lines.length ? rulePassage(lines, line, place.start, place.end, rank ? PASSAGE_MAX_CHARS : TOP_PASSAGE_MAX_CHARS) : ""
         };
       });
   }

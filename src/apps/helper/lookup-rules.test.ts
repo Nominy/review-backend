@@ -4,13 +4,12 @@ import {
   LOOKUP_RULES_RETRY_MS,
   LookupRulesCache,
   RulesIndex,
-  editDistance,
   excerptAround,
   markdownLines,
-  russianStem,
   type WikiRule
 } from "./lookup-rules";
 import { systemClock, type LookupClock, type LookupFetch } from "./lookup-sources";
+import { editDistance, russianStem } from "./lookup-words";
 
 const WIKI = "http://wiki.test";
 const RULES: WikiRule[] = [
@@ -71,17 +70,47 @@ describe("Helper lookup: search in the project rules", () => {
     expect(slugs("прецендентами")).toEqual(["trudnye-slova"]);
     expect(index.search("инцендент")[0].excerpt).toBe("Пишем «прецедент», «инцидент» и «агентство» без лишних букв.");
     // Speller's suggestion is searched too, and finds what the selection is too far from.
-    expect(slugs("прицинденд")).toEqual([]);
-    expect(slugs("прицинденд", ["прецедент"])).toEqual(["trudnye-slova"]);
+    expect(slugs("прицендинт")).toEqual([]);
+    expect(slugs("прицендинт", ["прецедент"])).toEqual(["trudnye-slova"]);
   });
 
-  it("contract C-LOOKUP-3: an unrelated word finds nothing, and short words are never taken for misspellings", () => {
+  it("contract C-LOOKUP-3: an unrelated word finds nothing, and a word under six letters matches only itself or its own stem", () => {
     expect(slugs("холодильник")).toEqual([]);
     expect(slugs("Шварценеггер")).toEqual([]);
     expect(slugs("—")).toEqual([]);
     // `кот` is one edit from `код`, `три` shares letters with `трудные`: neither is a match.
     expect(slugs("кот")).toEqual([]);
     expect(slugs("три")).toEqual([]);
+    // Five letters: one edit from `слово`, or the start of `интернет`, finds nothing; the word's own forms still do.
+    expect(slugs("славо")).toEqual([]);
+    expect(slugs("интер")).toEqual([]);
+    expect(slugs("слова")).toEqual(["trudnye-slova", "bukva-yo"]);
+    // Seven and eight letters, one edit from `заранее` and `инцидент`: found.
+    expect(slugs("зарание")).toEqual(["prazdniki"]);
+    expect(slugs("инцедент")).toEqual(["trudnye-slova"]);
+  });
+
+  it("contract C-LOOKUP-3: function words, and a Speller suggestion that is another word than the selection, find no rule", () => {
+    // Live: `ихний` showed these three rules, because Speller offered `их` and their prose happens to use it.
+    const prose = new RulesIndex([
+      { slug: "poryadok-raboty", title: "Порядок работы L1 и проверки L2", section: "Процесс", order: 1, body: "L2 читает сегменты и оценивает их. Сейчас это не правка, а оценка." },
+      { slug: "inostrannaya-rech", title: "Иностранная речь", section: "Текст", order: 2, body: "Иностранные слова пишем так, как их произносят. Слово чай пишем по-русски." },
+      { slug: "obedinenie-segmentov", title: "Объединение сегментов", section: "Сегменты", order: 3, body: "Сегменты объединяем, если их разделяет пауза короче секунды, но не для музыки." }
+    ]);
+    const found = (text: string, suggestions: string[] = []) => prose.search(text, suggestions).map((rule) => rule.slug);
+    expect(found("ихний")).toEqual([]);
+    expect(found("ихний", ["их"])).toEqual([]);
+    // Stop words find nothing, alone or together; beside a real word only that word counts.
+    for (const selection of ["их", "Это", "не", "как их", "но не для", "это не так"]) {
+      expect({ selection, found: found(selection) }).toEqual({ selection, found: [] });
+    }
+    expect(found("это не пауза")).toEqual(["obedinenie-segmentov"]);
+    // A suggestion that corrects the selection's own spelling is searched: `чяй` is one letter from `чай`.
+    expect(found("чяй")).toEqual([]);
+    expect(found("чяй", ["чай"])).toEqual(["inostrannaya-rech"]);
+    // One that replaces the selection by a different word is not: `щас` is not `сейчас`.
+    expect(found("щас", ["сейчас"])).toEqual([]);
+    expect(found("сейчас")).toEqual(["poryadok-raboty"]);
   });
 
   it("contract C-LOOKUP-3: a rule that names the word itself ranks above one that shares its stem", () => {

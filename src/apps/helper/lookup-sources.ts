@@ -1,5 +1,6 @@
 import { isObject } from "../../shared/http";
 import { BACKEND_VERSION } from "../../version";
+import { resembles } from "./lookup-words";
 
 export const LOOKUP_SOURCE_TIMEOUT_MS = 1500;
 const SPELLER_URL = "https://speller.yandex.net/services/spellservice.json/checkText";
@@ -123,7 +124,11 @@ export async function fetchSpelling(fetchImpl: LookupFetch, text: string, signal
 
 export type LookupNames = { suggestion: string | null; titles: Array<{ title: string; url: string }> };
 
-/** Russian Wikipedia's "did you mean" for the selection and its three best article titles. */
+/**
+ * Russian Wikipedia's "did you mean" for the selection and its three best article titles, without the noise:
+ * a suggestion is kept only when it resembles the selection, a title only when it resembles the selection or
+ * that suggestion. Its full-text search otherwise returns any article that merely contains the misspelling.
+ */
 export async function fetchNames(fetchImpl: LookupFetch, text: string, signal: AbortSignal): Promise<LookupNames> {
   const url = `${WIKIPEDIA_API_URL}?action=query&list=search&srlimit=${MAX_NAME_TITLES}&srinfo=suggestion&format=json&srsearch=${encodeURIComponent(text)}`;
   const answer = await lookupJson(await lookupGet(fetchImpl, url, signal, { "User-Agent": WIKIPEDIA_USER_AGENT }));
@@ -131,12 +136,13 @@ export async function fetchNames(fetchImpl: LookupFetch, text: string, signal: A
   if (isObject(answer) && isObject(answer.error)) throw new LookupSourceError("upstream_error");
   const query = isObject(answer) ? answer.query : null;
   if (!isObject(query) || !Array.isArray(query.search)) throw new LookupSourceError("bad_response");
-  const suggestion = isObject(query.searchinfo) && typeof query.searchinfo.suggestion === "string" ? query.searchinfo.suggestion : "";
+  const offered = isObject(query.searchinfo) && typeof query.searchinfo.suggestion === "string" ? query.searchinfo.suggestion : "";
+  const suggestion = offered && resembles(text, offered) ? offered : null;
   return {
-    suggestion: suggestion || null,
+    suggestion,
     titles: query.search
       .map((page: unknown) => (isObject(page) && typeof page.title === "string" ? page.title : ""))
-      .filter(Boolean)
+      .filter((title) => title && (resembles(text, title) || (suggestion !== null && resembles(suggestion, title))))
       .slice(0, MAX_NAME_TITLES)
       .map((title) => ({ title, url: WIKIPEDIA_PAGE_URL + encodeURIComponent(title.replaceAll(" ", "_")) }))
   };
