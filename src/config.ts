@@ -29,6 +29,9 @@ export const config = {
   helperRulesBaseUrl: optionalEnv("HELPER_RULES_BASE_URL", ""),
   // Chosen by measurement (README, "Helper lookup"): the fastest model that got every test replacement right.
   helperLookupModel: optionalEnv("HELPER_LOOKUP_MODEL", "openai/gpt-6.1-terra"),
+  // The comma check's model (`POST /api/broker/punctuate-text`, on the caller's key), chosen by measurement
+  // (README, "Comma check"): the most accurate of the models that answer in about a second.
+  punctuationModel: optionalEnv("PUNCTUATION_MODEL", "openai/gpt-6-luna"),
   analyticsLogPath: optionalEnv("ANALYTICS_LOG_PATH", "logs/pm2/review-backend.out.log"),
   reviewSessionsDir: optionalEnv("REVIEW_SESSIONS_DIR", "data/review-sessions"),
   reviewSessionRetentionDays: positiveIntegerEnv("REVIEW_SESSION_RETENTION_DAYS", 90),

@@ -1,6 +1,7 @@
 import type { Elysia } from "elysia";
 import { isObject, respond } from "../../shared/http";
 import { reviewRedistributionsWithModel, transcribeSegmentWithModel } from "./broker-service";
+import { PunctuationUpstreamError, assertPunctuateTextBody, punctuateWithModel } from "./punctuation";
 import { assertModelOptions, draftingErrorStatus, parseRequestWithAudioTracks } from "./request-parsing";
 import type { BrokerRedistributeTextRequest, BrokerTranscribeSegmentRequest } from "./types";
 
@@ -88,6 +89,14 @@ export function registerBrokerRoutes(app: AnyElysia): void {
     respond(set, draftingErrorStatus, async () => {
       const { request } = await parseRequestWithAudioTracks(body, assertRedistributeTextBody);
       return reviewRedistributionsWithModel(request);
+    })
+  );
+
+  // The comma check: a failed model call or an answer with other words is 502, never a partial text.
+  app.post("/api/broker/punctuate-text", ({ body, set }) =>
+    respond(set, (error) => (error instanceof PunctuationUpstreamError ? 502 : draftingErrorStatus(error)), async () => {
+      const { request } = await parseRequestWithAudioTracks(body, assertPunctuateTextBody);
+      return punctuateWithModel(request);
     })
   );
 }

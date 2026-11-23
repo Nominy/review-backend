@@ -225,3 +225,26 @@ Guarded by:
 - `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-7: the model reads every rule as the prefix of its instructions, identical between lookups, and only the data after it`
 - `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-7: what the model calls used is in /api/ops/stats, with the share of prompt tokens read from the provider's cache`
 - `src/apps/helper/lookup.test.ts` — `contract C-LOOKUP-7: the usage the provider reports is read without changing what the client is sent`
+
+## C-COMMA-1 — The comma check returns the request's text with only its commas changed
+`POST /api/broker/punctuate-text` answers `{ text, added, removed, model }` after one model call. Every character of `text` but its commas (and the one space a removed comma leaves between two words) comes from the request: the model's answer is used only for where it put commas, and only when it says the same words in the same order (letters and digits; case and ё/е aside). An answer with other words is 502, never a partial result. A comma between two digits and everything inside a bracket group (`[…]`, `<…>`, `{…}`) never changes. A comma goes directly after a word, an emphasis or a written form in braces; one the model put after a tag moves to the word before it; none is added at the end of the text, after another mark or a stammer dash, or inside an emphasis.
+Why: Helper writes this text straight into the transcriber's segment; a model that also "fixes" a word, ё, a tag or another mark must not reach the transcript (in the 2026-11-23 measurement models did all of these).
+Guarded by:
+- `src/apps/drafting/punctuation.test.ts` — `contract C-COMMA-1: the answer is the request's text with only its commas changed, in one model call`
+- `src/apps/drafting/punctuation.test.ts` — `contract C-COMMA-1: every character but the commas comes from the request, whatever spacing the model returns`
+- `src/apps/drafting/punctuation.test.ts` — `contract C-COMMA-1: a comma goes after the word and before a tag, and never where the guides forbid one`
+- `src/apps/drafting/punctuation.test.ts` — `contract C-COMMA-1: whatever else the model touched is not taken, and an answer with other words is 502 after exactly one paid request`
+
+## C-COMMA-2 — A comma check runs on the caller's own OpenRouter key, once
+`POST /api/broker/punctuate-text` uses the OpenRouter key supplied with the request and no other: without one it answers 400 "openRouterApiKey is required." with no model call, whatever keys the server has. The model, the reasoning effort and the absent temperature are the server's measured choice (`PUNCTUATION_MODEL`), not the request's. A text that is blank, on several lines or over 4000 characters is 400 before any model call. Each check makes one model call with no retry: a failed call is 502 with one sentence for the transcriber (the key was refused, OpenRouter failed or did not answer).
+Why: by the owner's decision (2026-11-23) the person who presses the shortcut pays for it with the key saved in Gold Drafting; the server's keys pay only for the appeal and lookup routes (C-APPEAL-2, C-LOOKUP-2).
+Guarded by:
+- `src/apps/drafting/punctuation.test.ts` — `contract C-COMMA-2: the check runs on the caller's key and the server's choice of model, and no key means no model call`
+- `src/apps/drafting/punctuation.test.ts` — `contract C-COMMA-2: a text that is blank, on several lines or over 4000 characters is 400 before any model call`
+- `src/apps/drafting/punctuation.test.ts` — `contract C-COMMA-2: a failed model call is 502 with a reason for the person, after exactly one request`
+
+## C-COMMA-3 — A comma check's text and key are never logged or echoed
+The segment's text, the model's answer and the caller's key are never written to logs or to disk, and an error answer quotes none of them, nor OpenRouter's response body.
+Why: the text is an annotator's transcript of a confidential project and the key is the caller's money; this server passes both to OpenRouter for the answer and must not collect either.
+Guarded by:
+- `src/apps/drafting/punctuation.test.ts` — `contract C-COMMA-3: the segment's text, the answer and the caller's key are never logged or echoed in an error`

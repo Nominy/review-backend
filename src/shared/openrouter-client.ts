@@ -181,7 +181,7 @@ async function performOpenRouterChatAttempt(
     },
     body: JSON.stringify({
       model: args.model,
-      temperature: args.temperature ?? 0.2,
+      ...(args.temperature === null ? {} : { temperature: args.temperature ?? 0.2 }),
       stream: true,
       ...(args.reasoningEffort ? { reasoning: {
           effort: args.reasoningEffort,
@@ -279,7 +279,8 @@ export async function requestOpenRouterChat(args: {
   apiKey: string;
   model: string;
   messages: OpenRouterMessage[];
-  temperature?: number;
+  /** Default 0.2; null leaves the field out, for models whose endpoints refuse it (`require_parameters` is on). */
+  temperature?: number | null;
   reasoningEffort?: OpenRouterReasoningEffort;
   providerSort?: OpenRouterProviderSort;
   serviceTier?: OpenRouterServiceTier;
