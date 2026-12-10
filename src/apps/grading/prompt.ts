@@ -1,6 +1,6 @@
 import { CATEGORIES } from "../review/rules";
 import type { PromptPacket } from "./types";
-import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, REVIEW_INTERPRETATION } from "../../shared/guidelines";
+import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, reviewInterpretation } from "../../shared/guidelines";
 import { gradingPolicy } from "./policy";
 import type { DecisionQuestion } from "../../shared/openrouter-decisions";
 
@@ -23,7 +23,7 @@ export function buildGradeQuestions(packet: PromptPacket): Record<string, Decisi
 export function buildPrompts(promptPacket: PromptPacket) {
   const systemPrompt = [
     "Ты — проверяющий L2 в Babel Audio. Оцениваешь работу L1 по изменениям между исходной версией L1 и эталонной исправленной версией L2. Аудио для этой задачи не требуется.",
-    REVIEW_INTERPRETATION,
+    reviewInterpretation(),
     "Шкала: 1 — нет существенных или есть единичные замечания; 2 — повторяющиеся ошибки; 3 — систематические ошибки. Верхние границы scoreCaps обязательны. Они не предписывают оценку: служебные действия без штрафа и побочные эффекты не повышают её.",
     "Без существенных подтверждённых ошибок оставь 1. Не используй количество токенов в служебном теге как число ошибок. Не дублируй замечание в разных категориях.",
     "Выбери ровно один предложенный вариант оценки для каждой из пяти категорий. Пояснения формируются приложением по выбранной оценке и доказательствам; свободный текст не требуется.",

@@ -4,7 +4,7 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { privateDataPath, readPrivateText } from "../../shared/private-data";
 import { positiveIntegerEnv } from "../../shared/env";
 import type {
   AudioCueAudioTrackInput,
@@ -13,9 +13,6 @@ import type {
 } from "./types";
 
 const execFileAsync = promisify(execFile);
-const TAG_SYSTEM_PATH = fileURLToPath(
-  new URL("../../../docs/reference/russian-transcription-project-res-bank-tags.csv", import.meta.url)
-);
 const AUDIO_PADDING_SECONDS = 1;
 const DEFAULT_AUDIO_TOOL_TIMEOUT_MS = 120_000;
 const MIN_AUDIO_SLICE_SECONDS = 0.05;
@@ -46,13 +43,16 @@ type AudioCueBatchSlice = {
   range: AudioSliceRange;
 };
 
-let cachedTagSystem: string | null = null;
+const TAG_SYSTEM_FILE = "docs/reference/russian-transcription-project-res-bank-tags.csv";
+let cachedTagSystem: { path: string; text: string } | undefined;
 
-export async function loadAudioCueTagSystem(): Promise<string> {
-  if (cachedTagSystem === null) {
-    cachedTagSystem = (await Bun.file(TAG_SYSTEM_PATH).text()).trim();
+export function loadAudioCueTagSystem(): string {
+  const path = privateDataPath(TAG_SYSTEM_FILE);
+  if (cachedTagSystem?.path !== path) {
+    cachedTagSystem = { path, text: readPrivateText(TAG_SYSTEM_FILE)?.trim() ||
+      "No project tag catalog is installed. Preserve existing tags and do not invent new ones." };
   }
-  return cachedTagSystem;
+  return cachedTagSystem.text;
 }
 
 export function appendMapValue<K, V>(map: Map<K, V[]>, key: K, value: V): void {

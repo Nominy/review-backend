@@ -1,15 +1,19 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readPrivateText } from "../../shared/private-data";
 import type { DraftingProjectPresetId, ExamplePair, LoadedProjectPreset, RulePackFile } from "./types";
 
-function readDataJson(...parts: string[]): unknown {
-  return JSON.parse(readFileSync(resolve(import.meta.dirname, "data", ...parts), "utf8"));
-}
+const GENERIC_RULES: Pick<RulePackFile, "title" | "version" | "constraints" | "rules"> = {
+  title: "Russian two-speaker transcription",
+  version: "public",
+  constraints: ["Верни только текст текущей строки. Не переноси слова из соседних строк."],
+  rules: ["Сохраняй смысл и порядок слов. Исправляй только очевидные ошибки оформления и пунктуации."]
+};
 
 /** Loads the preset's rule pack and examples; routes only admit known preset ids. */
 export function loadProjectPreset(id: DraftingProjectPresetId): LoadedProjectPreset {
+  const rules = readPrivateText(`src/apps/drafting/data/rule-packs/${id}.json`);
+  const examples = readPrivateText(`src/apps/drafting/data/examples/${id}.examples.json`);
   return {
-    ...(readDataJson("rule-packs", `${id}.json`) as RulePackFile),
-    examples: readDataJson("examples", `${id}.examples.json`) as ExamplePair[]
+    ...(rules === undefined ? { id, ...GENERIC_RULES } : JSON.parse(rules) as RulePackFile),
+    examples: examples === undefined ? [] : JSON.parse(examples) as ExamplePair[]
   };
 }

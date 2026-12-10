@@ -1,4 +1,4 @@
-import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, REVIEW_INTERPRETATION } from "../../shared/guidelines";
+import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, reviewInterpretation } from "../../shared/guidelines";
 import { randomUUID } from "node:crypto";
 import { config } from "../../config";
 import { parseMaybeJson, requestOpenRouterChat } from "../../shared/openrouter-client";
@@ -239,7 +239,7 @@ export async function generateTemplateSuggestions(args: {
     "Используй комментарии проверяющего и явный ручной выбор или снятие шаблона как основания для предложения.",
     "Допустимы только операции create_template, update_template, disable_template. Идентификаторы и ключи JSON сохраняй без перевода.",
     "Не предлагай менять промпты, шкалу оценивания, классификатор или пороги.",
-    "Верни только строгий JSON.", REVIEW_INTERPRETATION, REVIEW_DATA_BOUNDARY
+    "Верни только строгий JSON.", reviewInterpretation(), REVIEW_DATA_BOUNDARY
   ].join("\n");
 
   const userPrompt = [

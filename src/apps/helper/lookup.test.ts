@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout, spyOn }
 import { createApp, type CreatedApp } from "../../app";
 import { config } from "../../config";
 import { lookupEventStream, runLookup, type LookupEvent } from "./lookup";
-import { LOOKUP_SYSTEM_PROMPT, openRouterAnswerStream } from "./lookup-model";
+import { lookupSystemPrompt, openRouterAnswerStream } from "./lookup-model";
 import { RulesIndex, type WikiRule } from "./lookup-rules";
 import { helperLookupRouteOptions } from "./lookup-routes";
 import { LookupSourceError, fetchNames, systemClock, type LookupClock, type LookupFetch } from "./lookup-sources";
@@ -223,7 +223,7 @@ describe("Helper lookup: one lookup, source by source", () => {
       wikipedia: { status: "unavailable" },
       rules: { status: "ok", matches: [{ title: "Частицы через дефис", section: "Орфография" }] }
     }]);
-    expect(slow.system).toEqual([`${LOOKUP_SYSTEM_PROMPT}\n\nПравила проекта:\n${INDEX.corpus}`]);
+    expect(slow.system).toEqual([`${lookupSystemPrompt()}\n\nПравила проекта:\n${INDEX.corpus}`]);
     // What answers later is still sent, and the model is not asked again.
     // Sources answer one after another: the order of two settled in the same tick is not part of the contract.
     slow.speller.resolve(spelled("все-таки"));
@@ -370,15 +370,15 @@ describe("Helper lookup: one lookup, source by source", () => {
   });
 
   it("contract C-LOOKUP-7: the model reads every rule as the prefix of its instructions, identical between lookups, and only the data after it", async () => {
-    const foreign: WikiRule = {
-      slug: "inostrannaya-rech",
-      title: "Иностранная речь",
+    const robotRule: WikiRule = {
+      slug: "robot-dialogue",
+      title: "Реплики роботов",
       section: "Лексика",
       order: 1,
-      body: '<!-- черновик, не для модели -->\nИностранную фразу записываем на её языке в теге: `<иностранная-речь="EN"> time to interactive </иностранная-речь>`.\n'
+      body: '<!-- черновик, не для модели -->\nРеплики механических персонажей помечай: `<робот> Бип-боп </робот>`.\n'
     };
-    const index = new RulesIndex([...RULES, foreign]);
-    const prefix = `${LOOKUP_SYSTEM_PROMPT}\n\nПравила проекта:\n${index.corpus}`;
+    const index = new RulesIndex([...RULES, robotRule]);
+    const prefix = `${lookupSystemPrompt()}\n\nПравила проекта:\n${index.corpus}`;
 
     // No word of this selection is in any rule: the rules event is empty, and the rule that decides is still read.
     const phrase = start("тайм ту интерактив");
@@ -406,7 +406,7 @@ describe("Helper lookup: one lookup, source by source", () => {
     // Every rule is there in the fixed order, without its HTML comments; nothing of a request is.
     expect(prefix).toEndWith([
       "\n\nПравила проекта:",
-      '=== «Иностранная речь» (раздел «Лексика») ===\nИностранную фразу записываем на её языке в теге: `<иностранная-речь="EN"> time to interactive </иностранная-речь>`.',
+      '=== «Реплики роботов» (раздел «Лексика») ===\nРеплики механических персонажей помечай: `<робот> Бип-боп </робот>`.',
       "",
       "=== «Частицы через дефис» (раздел «Орфография») ===\nЧастица **-таки** пишется через дефис: *всё-таки*.",
       "",
@@ -416,21 +416,21 @@ describe("Helper lookup: one lookup, source by source", () => {
 
     // An edited rule is a new index, and a new prefix.
     const edited = start("инцедент");
-    edited.rules.resolve(new RulesIndex([...RULES, { ...foreign, body: `${foreign.body}Точку после тега не ставим.` }]));
+    edited.rules.resolve(new RulesIndex([...RULES, { ...robotRule, body: `${robotRule.body}Мигающий индикатор не помечай.` }]));
     await edited.clock.pass(400);
-    expect(edited.system[0]).toStartWith(`${LOOKUP_SYSTEM_PROMPT}\n\nПравила проекта:\n=== «Иностранная речь»`);
-    expect(edited.system[0]).toContain("Точку после тега не ставим.");
+    expect(edited.system[0]).toStartWith(`${lookupSystemPrompt()}\n\nПравила проекта:\n=== «Реплики роботов»`);
+    expect(edited.system[0]).toContain("Мигающий индикатор не помечай.");
     expect(edited.system[0]).not.toBe(prefix);
 
     // Rules that are not in memory when the model is asked, or not configured at all: the instructions alone.
     const cold = start("тайм ту интерактив");
     await cold.clock.pass(400);
-    expect(cold.system).toEqual([LOOKUP_SYSTEM_PROMPT]);
+    expect(cold.system).toEqual([lookupSystemPrompt()]);
     expect(cold.asked[0].rules).toEqual({ status: "unavailable" });
     const none = start("тайм ту интерактив", { configured: false });
     none.speller.resolve(spelled("тайм ту интерактив"));
     await settle();
-    expect(none.system).toEqual([LOOKUP_SYSTEM_PROMPT]);
+    expect(none.system).toEqual([lookupSystemPrompt()]);
     expect(none.asked[0].rules).toEqual({ status: "unavailable" });
     for (const run of [phrase, word, edited, cold, none]) {
       run.client.abort();
@@ -611,11 +611,11 @@ describe("Helper lookup: one lookup, source by source", () => {
       expect(await replacement("Война и мир и Идеот", "«Война и мир» и «Идиот»")).toEqual({ type: "replacement", text: "«Война и мир» и «Идиот»" });
       expect(await replacement("прецендент", "п".repeat(300))).toEqual({ type: "replacement", text: "п".repeat(300) });
       // What a rule wraps in a tag or follows with one is kept as the rule writes it, the quotes inside it too.
-      const tagged = '<иностранная-речь="EN"> time to interactive </иностранная-речь>';
-      expect(await replacement("тайм ту интерактив", tagged)).toEqual({ type: "replacement", text: tagged });
-      expect(await replacement("тайм ту интерактив", `\`${tagged}\``)).toEqual({ type: "replacement", text: tagged });
-      expect(await replacement("сэнк ю", '<иностранная-речь="EN"> Thank you </иностранная-речь>'))
-        .toEqual({ type: "replacement", text: '<иностранная-речь="EN"> Thank you </иностранная-речь>' });
+      const tagged = '<реплика="робот"> ping pong </реплика>';
+      expect(await replacement("пинг понг", tagged)).toEqual({ type: "replacement", text: tagged });
+      expect(await replacement("пинг понг", `\`${tagged}\``)).toEqual({ type: "replacement", text: tagged });
+      expect(await replacement("бип", '<реплика="робот"> beep </реплика>'))
+        .toEqual({ type: "replacement", text: '<реплика="робот"> beep </реплика>' });
       expect(await replacement("координально", "кардинально {ИСКАЖ: координально}")).toEqual({ type: "replacement", text: "кардинально {ИСКАЖ: координально}" });
       expect(await replacement("скажем так", '"скажем" {ИСКАЖ: "скажим"}')).toEqual({ type: "replacement", text: '"скажем" {ИСКАЖ: "скажим"}' });
       expect(logged).not.toHaveBeenCalled();
@@ -830,7 +830,7 @@ describe("Helper lookup over served HTTP", () => {
     expect(body.temperature).toBeLessThanOrEqual(0.2);
     // Two messages: the instructions with every rule, then the data of this lookup and nothing else.
     expect(body.messages).toEqual([
-      { role: "system", content: `${LOOKUP_SYSTEM_PROMPT}\n\nПравила проекта:\n${INDEX.corpus}` },
+      { role: "system", content: `${lookupSystemPrompt()}\n\nПравила проекта:\n${INDEX.corpus}` },
       { role: "user", content: expect.any(String) }
     ]);
     expect(JSON.parse(body.messages[1].content)).toEqual({

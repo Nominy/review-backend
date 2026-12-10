@@ -19,6 +19,7 @@ jobs:
       SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
       SERVER_USER: ${{ secrets.SERVER_USER }}
       OPS_WATCH_TOKEN: ${{ secrets.OPS_WATCH_TOKEN }}
+      REVIEW_PRIVATE_DATA_DIR: /opt/review/private-data
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -60,7 +61,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm ci --prefix ../../shared/babel-extension-platform/packages/babel-extension-e2e/fixtures/recreation/app
+          lab_app=../../shared/babel-extension-platform/packages/babel-extension-e2e/fixtures/recreation/app
+          for file in adapterMapping.json liveStyles.css moduleManifest.json moduleSources.ts staticAssetUrls.ts; do
+            if [ ! -s "$lab_app/src/recovered/generated/$file" ]; then
+              echo "Skipping Review Lab build: local recreation files are not included in this checkout."
+              exit 0
+            fi
+          done
+          npm ci --prefix "$lab_app"
           npm run build:lab
           tar -czf "$RUNNER_TEMP/review-lab-dist.tgz" -C dist .
 
@@ -160,7 +168,7 @@ jobs:
                 sshpass -e ssh \
                   $SSHOPTS \
                   "$SERVER_USER@$SERVER_HOST" \
-                  "DEPLOY_PATH='$DEPLOY_PATH' GIT_COMMIT='$GITHUB_SHA' GIT_BRANCH='$GITHUB_REF_NAME' DEPLOY_STEP='$step_name' DEPLOY_LOG_FILE='$remote_log' bash -se" \
+                  "DEPLOY_PATH='$DEPLOY_PATH' REVIEW_PRIVATE_DATA_DIR='$REVIEW_PRIVATE_DATA_DIR' GIT_COMMIT='$GITHUB_SHA' GIT_BRANCH='$GITHUB_REF_NAME' DEPLOY_STEP='$step_name' DEPLOY_LOG_FILE='$remote_log' bash -se" \
                   < "$script_path" |& tee -a "$deploy_log"
               status=$?
               set +o pipefail
@@ -206,6 +214,24 @@ jobs:
 
           cd "$DEPLOY_PATH"
 
+          private_root="$(realpath -m "$REVIEW_PRIVATE_DATA_DIR")"
+          if [[ "$private_root/" = "$(pwd -P)/"* ]]; then
+            log "Private data must live outside the deploy checkout: $private_root"
+            exit 1
+          fi
+          for entry in \
+            prompt-overrides.json template-corrections.json \
+            docs/reference/russian-transcription-project-res-bank-tags.csv \
+            src/shared/guidelines/source.json \
+            src/apps/drafting/data/examples/ru-gold-2sp-v1.examples.json \
+            src/apps/drafting/data/rule-packs/ru-gold-2sp-v1.json \
+            src/apps/review/default-templates/{punctuation-formatting,segmentation,tags-emphasis,timestamp-accuracy,word-accuracy}.json; do
+            if [ ! -r "$private_root/$entry" ] || [ ! -s "$private_root/$entry" ]; then
+              log "Missing production private data: $entry. Upload it before deploying (see README)."
+              exit 1
+            fi
+          done
+
           backup_root="/opt/review/backups"
           backup_dir="$backup_root/review-backend-$(date -u +%Y%m%dT%H%M%SZ)"
           umask 077
@@ -239,7 +265,7 @@ jobs:
 
           git fetch origin main
           git reset --hard "$GIT_COMMIT"
-          git clean -fd -e .deploy-previous/ -e .env.runtime -e data/ -e logs/ -e node_modules/ -e templates/
+          git clean -fd -e .deploy-previous/ -e .env.runtime -e data/ -e dist/ -e logs/ -e node_modules/ -e templates/
 
           # Ignored runtime data stays in place across reset/clean; do not restore
           # directory trees into themselves and create nested duplicate copies.
@@ -248,7 +274,8 @@ jobs:
           touch .env.runtime
           chmod 600 .env.runtime
           tmp_env="$(mktemp)"
-          awk "!/^(OPENROUTER_API_KEY|OPENROUTER_MODEL|GIT_COMMIT|GIT_BRANCH|OPS_WATCH_TOKEN)=/" .env.runtime > "$tmp_env"
+          awk "!/^(OPENROUTER_API_KEY|OPENROUTER_MODEL|GIT_COMMIT|GIT_BRANCH|OPS_WATCH_TOKEN|REVIEW_PRIVATE_DATA_DIR)=/" .env.runtime > "$tmp_env"
+          printf "REVIEW_PRIVATE_DATA_DIR=%s\n" "$REVIEW_PRIVATE_DATA_DIR" >> "$tmp_env"
           printf "OPENROUTER_MODEL=google/gemini-3.7-flash\n" >> "$tmp_env"
           printf "GIT_COMMIT=%s\n" "$GIT_COMMIT" >> "$tmp_env"
           printf "GIT_BRANCH=%s\n" "$GIT_BRANCH" >> "$tmp_env"
@@ -273,11 +300,15 @@ jobs:
           log "Installing dependencies with bun"
           bun install --frozen-lockfile --production
           log "Dependencies installed"
-          mkdir -p dist
-          tar -xzf .review-lab-dist.tgz -C dist
-          bun scripts/refresh-review-templates.mjs templates data/templates
-          rm .review-lab-dist.tgz
-          log "Installed Lab assets and refreshed known guideline templates"
+          if [ -f .review-lab-dist.tgz ]; then
+            mkdir -p dist
+            tar -xzf .review-lab-dist.tgz -C dist
+            rm .review-lab-dist.tgz
+            log "Installed Lab assets"
+          else
+            log "No new Lab build; kept existing dist"
+          fi
+          bun --no-env-file scripts/refresh-review-templates.mjs templates data/templates
           '
 
           service_script='
@@ -344,7 +375,7 @@ jobs:
           previous_commit="$(cat .deploy-previous/commit)"
 
           git reset --hard "$previous_commit"
-          git clean -fd -e .deploy-previous/ -e .env.runtime -e data/ -e logs/ -e node_modules/ -e templates/
+          git clean -fd -e .deploy-previous/ -e .env.runtime -e data/ -e dist/ -e logs/ -e node_modules/ -e templates/
           bun install --frozen-lockfile --production
           if [ -f .deploy-previous/dist.tgz ]; then
             rm -rf dist.rollback
@@ -384,9 +415,11 @@ jobs:
             exit 1
           fi
 
-          log "Uploading prebuilt Review Lab assets"
-          SSHPASS="$SERVER_PASSWORD" sshpass -e scp $SSHOPTS \
-            "$RUNNER_TEMP/review-lab-dist.tgz" "$SERVER_USER@$SERVER_HOST:$DEPLOY_PATH/.review-lab-dist.tgz"
+          if [ -f "$RUNNER_TEMP/review-lab-dist.tgz" ]; then
+            log "Uploading prebuilt Review Lab assets"
+            SSHPASS="$SERVER_PASSWORD" sshpass -e scp $SSHOPTS \
+              "$RUNNER_TEMP/review-lab-dist.tgz" "$SERVER_USER@$SERVER_HOST:$DEPLOY_PATH/.review-lab-dist.tgz"
+          fi
 
           run_remote_step "install" "$install_script" || rollback_and_fail "Dependency installation step failed"
           run_remote_step "service" "$service_script" || rollback_and_fail "Service restart step failed"

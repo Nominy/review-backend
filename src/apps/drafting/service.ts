@@ -353,7 +353,7 @@ export async function generateDraft(
   const rewriteRow = deps.rewriteRow ?? ((context: RowRewriteContext) => rewriteRowWithModel(context, rewriteRowDeps));
 
   const audioTracks = deps.audioTracks ?? [];
-  const tagSystem = audioTracks.length ? await loadAudioCueTagSystem() : undefined;
+  const tagSystem = audioTracks.length ? loadAudioCueTagSystem() : undefined;
   const audio = audioTracks.length
     ? await prepareBatchedAudioInputs(request.rows, audioTracks, deps.sliceAudioBatch ?? sliceAudioTracksForRows)
     : undefined;

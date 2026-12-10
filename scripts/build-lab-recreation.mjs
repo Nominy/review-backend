@@ -2,10 +2,16 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolve, sep } from 'node:path';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, copyFileSync, rmSync, existsSync, lstatSync, symlinkSync, unlinkSync } from 'node:fs';
-import { materializeRecreationSnapshot } from '@nominy/babel-extension-e2e/recreation-snapshot';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const shared = resolve(root, '../../shared/babel-extension-platform/packages/babel-extension-e2e');
 const app = resolve(shared, 'fixtures/recreation/app');
+const generated = resolve(app, 'src/recovered/generated');
+if (!['adapterMapping.json', 'liveStyles.css', 'moduleManifest.json', 'moduleSources.ts', 'staticAssetUrls.ts']
+    .every(name => existsSync(resolve(generated, name)))) {
+  console.log('Skipping Review Lab recreation: local generated files are not installed.');
+  process.exit(0);
+}
+const { materializeRecreationSnapshot } = await import('@nominy/babel-extension-e2e/recreation-snapshot');
 const output = resolve(root, 'dist/recreation');
 for (const directory of [resolve(root, 'dist'), output]) if (existsSync(directory) && lstatSync(directory).isSymbolicLink()) throw new Error('Refusing linked build output');
 if (!output.startsWith(resolve(root, 'dist') + sep)) throw new Error('Unsafe recreation output path');

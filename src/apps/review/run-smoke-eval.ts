@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { readPrivateText } from "../../shared/private-data";
 import { buildPrompts } from "./prompt";
 import { computeReviewMetrics } from "./metrics";
 import { sendToOpenRouter } from "./openrouter";
@@ -38,15 +37,7 @@ type EvalResult = {
   error?: string;
 };
 
-const FIXTURE_PATH = fileURLToPath(new URL("./smoke-eval-cases.json", import.meta.url));
-
-function loadCases(): EvalCase[] {
-  const raw = JSON.parse(readFileSync(FIXTURE_PATH, "utf8"));
-  if (!Array.isArray(raw)) {
-    throw new Error("Smoke eval fixtures must be an array.");
-  }
-  return raw as EvalCase[];
-}
+const FIXTURE_PATH = "src/apps/review/smoke-eval-cases.json";
 
 function makeAnnotation(reviewActionId: string, segment: EvalSegment): Annotation {
   return {
@@ -126,8 +117,16 @@ function formatList(values: string[]): string {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  if (!args.dryRun) loadEnvFile(".env");
+  loadDefaultEnvFiles();
+  const fixture = readPrivateText(FIXTURE_PATH);
+  if (fixture === undefined) {
+    console.log("Skipping review smoke eval: local fixtures are not installed.");
+    return;
+  }
+  const allCases: EvalCase[] = JSON.parse(fixture);
+  if (!Array.isArray(allCases)) throw new Error("Smoke eval fixtures must be an array.");
   const registry = getTemplateRegistry();
-  const allCases = loadCases();
   const cases = args.onlyCaseId ? allCases.filter((item) => item.id === args.onlyCaseId) : allCases;
 
   if (!cases.length) {
@@ -138,9 +137,6 @@ async function main(): Promise<void> {
   let model = DEFAULT_REVIEW_DECISION_MODEL;
 
   if (!args.dryRun) {
-    loadEnvFile(".env");
-    loadDefaultEnvFiles();
-
     apiKey = (process.env.OPENROUTER_API_KEY || "").trim();
     model = resolveReviewDecisionModel(process.env.REVIEW_DECISION_MODEL);
 

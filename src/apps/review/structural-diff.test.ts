@@ -4,7 +4,6 @@ import { extractChanges } from "./change-extractor";
 import { runDeterministicRules } from "./deterministic-rules";
 import { computeReviewMetrics } from "./metrics";
 import { buildStructuralDiffPromptPacket } from "./structural-diff";
-import { validateTemplateRegistryFileData } from "./template-registry";
 import type { Annotation, NormalizedState, PromptPacket } from "./types";
 
 function annotation(
@@ -143,7 +142,7 @@ describe("computeReviewMetrics structural diff integration", () => {
     ]);
   });
 
-  test("emits explicit structural labels in the prompt", async () => {
+  test("emits explicit structural labels in the prompt", () => {
     const original = state("original", [
       annotation("a", 0, 1, "one"),
       annotation("b", 1.2, 2.1, "two"),
@@ -151,18 +150,12 @@ describe("computeReviewMetrics structural diff integration", () => {
     const current = state("current", [annotation("ab", 0, 2.1, "one two")]);
 
     const computed = computeReviewMetrics(original, current, "review-action");
-    const segmentation = validateTemplateRegistryFileData(
-      "segmentation.json",
-      await Bun.file(new URL("./default-templates/segmentation.json", import.meta.url)).json(),
-    );
     const prompts = buildPrompts(computed.promptPacket, {
       "Word Accuracy": [],
       "Timestamp Accuracy": [],
       "Punctuation & Formatting": [],
       "Tags & Emphasis": [],
-      Segmentation: segmentation.templates
-        .filter((template) => template.enabled)
-        .map(({ id, description }) => ({ id, description })),
+      Segmentation: [{ id: "segmentation.merged", description: "Два фрагмента объединены." }],
     });
 
     expect(prompts.userPrompt).toContain("[SEG MERGED]");
@@ -171,8 +164,8 @@ describe("computeReviewMetrics structural diff integration", () => {
   });
 
   test("extracts paired same-slot original-only and current-only text samples", () => {
-    const before = "<искаженная-речь> О, ну, это- это хорошая традиция. [смешок] Да. </искаженная-речь> [фон-другое-отчетливо]";
-    const after = "<искаженная-речь> О, ну, это- </искаженная-речь> это хорошая традиция. [смешок] Да. [фон-другое-тихо]";
+    const before = "<шёпот> Алло, робот- робот на связи. [смех] Приём. </шёпот> [гудок]";
+    const after = "<шёпот> Алло, робот- </шёпот> робот на связи. [смех] Приём. [сигнал]";
     const packet = {
       session: {
         actionId: "review-action",
@@ -248,7 +241,7 @@ describe("computeReviewMetrics structural diff integration", () => {
         after,
       },
     });
-    expect(changes[0]?.description).toContain("[фон-другое-тихо]");
+    expect(changes[0]?.description).toContain("[сигнал]");
   });
 
   test("keeps punctuation and capitalization edits that touch every word of a segment", () => {

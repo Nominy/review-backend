@@ -154,7 +154,6 @@ export interface RulePackFile {
   id: DraftingProjectPresetId;
   version: string;
   title: string;
-  sourceGuidePath: string;
   constraints: string[];
   rules: string[];
 }

@@ -22,11 +22,14 @@ NUL
 # Previous release the deploy workflow restores on a failed health check or smoke.
 .deploy-previous/
 data/
-!src/apps/drafting/data/
-!src/apps/drafting/data/examples/
-!src/apps/drafting/data/examples/*.json
-!src/apps/drafting/data/rule-packs/
-!src/apps/drafting/data/rule-packs/*.json
+/.review-private/
+/docs/reference/
+/docs/prompts/master_prompt_ru.md
+/src/shared/guidelines/source.json
+/src/apps/review/default-templates/
+/src/apps/review/smoke-eval-cases.json
+/scripts/punctuation-bench-emotion.json
+/scripts/import-review-guidelines.mjs
 !src/apps/community/data/
 !src/apps/community/data/feed.json
 /templates

@@ -7,8 +7,7 @@
  *     [--no-temperature model,model]
  *
  * Variants: `stripped` gives the model the L2 row without its commas; `l1` gives it the L1 row as written.
- * Both are scored against the L2 row's commas. `--improv FILE` adds hand-written emotion-project texts, stripped
- * (scripts/punctuation-bench-emotion.json).
+ * Both are scored against the L2 row's commas. `--improv FILE` adds optional local examples, stripped.
  *
  * The run directory holds results.jsonl (one line per finished request: the checkpoint), events.jsonl,
  * status.json and summary.json. A rerun with the same --out skips finished requests and keeps their cost.
@@ -19,7 +18,8 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { PUNCTUATION_SYSTEM_PROMPT, applyCommas, commaPlaces } from "../src/apps/drafting/punctuation";
+import { punctuationSystemPrompt, applyCommas, commaPlaces } from "../src/apps/drafting/punctuation";
+import { loadEnvFile } from "../src/shared/env";
 
 type Row = { id: string; set: "corpus" | "improv"; variant: string; input: string; gold: string };
 type Result = {
@@ -54,6 +54,7 @@ const event = (type: string, extra: Record<string, unknown> = {}) =>
 const envFile = path.resolve(args.get("env") ?? path.join(import.meta.dir, "../.env.runtime"));
 const apiKey = /^OPENROUTER_API_KEY=(.+)$/m.exec(readFileSync(envFile, "utf8"))?.[1]?.trim().replace(/^["']|["']$/g, "");
 if (!apiKey) throw new Error(`OPENROUTER_API_KEY is missing from ${envFile}`);
+loadEnvFile(envFile);
 
 /** Punctuation commas only: the ones `applyCommas` treats as such. */
 const stripCommas = (text: string) => applyCommas(text, text.replace(/(?<!\d),|,(?!\d)/g, " ").replace(/\s+/g, " ").trim());
@@ -103,6 +104,7 @@ function corpusRows(): Row[] {
 function improvRows(): Row[] {
   const file = args.get("improv");
   if (!file) return [];
+  if (!existsSync(path.resolve(file))) throw new Error(`Local comma-check examples not found: ${file}`);
   return (JSON.parse(readFileSync(path.resolve(file), "utf8")) as string[]).map((gold, index): Row =>
     ({ id: `improv#${index}`, set: "improv", variant: "stripped", input: stripCommas(gold)!.text, gold }));
 }
@@ -117,7 +119,7 @@ async function ask(model: string, text: string) {
       model, ...(noTemperature.has(model) ? {} : { temperature: 0 }), max_tokens: 6000, usage: { include: true },
       reasoning: effort === "off" ? { enabled: false } : { effort, exclude: true },
       provider: { sort: "latency", allow_fallbacks: true, require_parameters: true },
-      messages: [{ role: "system", content: PUNCTUATION_SYSTEM_PROMPT }, { role: "user", content: text }]
+      messages: [{ role: "system", content: punctuationSystemPrompt() }, { role: "user", content: text }]
     })
   });
   const body: any = await response.json().catch(() => null);

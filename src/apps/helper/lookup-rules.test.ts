@@ -90,11 +90,11 @@ describe("Helper lookup: search in the project rules", () => {
   });
 
   it("contract C-LOOKUP-3: function words, and a Speller suggestion that is another word than the selection, find no rule", () => {
-    // Live: `ихний` showed these three rules, because Speller offered `их` and their prose happens to use it.
+    // Invented rule prose includes the function words that the unrelated spelling suggestion would match.
     const prose = new RulesIndex([
       { slug: "poryadok-raboty", title: "Порядок работы L1 и проверки L2", section: "Процесс", order: 1, body: "L2 читает сегменты и оценивает их. Сейчас это не правка, а оценка." },
-      { slug: "inostrannaya-rech", title: "Иностранная речь", section: "Текст", order: 2, body: "Иностранные слова пишем так, как их произносят. Слово чай пишем по-русски." },
-      { slug: "obedinenie-segmentov", title: "Объединение сегментов", section: "Сегменты", order: 3, body: "Сегменты объединяем, если их разделяет пауза короче секунды, но не для музыки." }
+      { slug: "inostrannaya-rech", title: "Иностранная речь", section: "Текст", order: 2, body: "Роботы предлагают чай, как их учили на Марсе." },
+      { slug: "obedinenie-segmentov", title: "Объединение сегментов", section: "Сегменты", order: 3, body: "В сказке их пауза обозначает смену места, но не для музыки." }
     ]);
     const found = (text: string, suggestions: string[] = []) => prose.search(text, suggestions).map((rule) => rule.slug);
     expect(found("ихний")).toEqual([]);

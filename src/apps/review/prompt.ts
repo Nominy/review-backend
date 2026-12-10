@@ -1,4 +1,4 @@
-import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, REVIEW_INTERPRETATION, CATEGORY_LABELS } from "../../shared/guidelines";
+import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, reviewInterpretation, CATEGORY_LABELS } from "../../shared/guidelines";
 import { extractChanges, getRelevantCategories } from "./change-extractor";
 import type { Change, PromptPacket, TemplatePromptCatalog } from "./types";
 
@@ -16,7 +16,7 @@ export function buildSystemPrompt(): string {
   return [
     "Ты проверяешь ошибки транскрипции Babel Audio и сопоставляешь обоснованные замечания с каталогом шаблонов.",
     "Исходная версия — работа L1; исправленная — версия L2. Версия L2 считается эталоном.",
-    REVIEW_INTERPRETATION,
+    reviewInterpretation(),
     "Структурные типы изменений — технические метки: TEXT CHANGE — текст; TIMESTAMP SHIFT — границы устойчивого сегмента 1:1; SEG ADDED/DELETED/SPLIT/MERGED — добавление, удаление, разбиение или объединение.",
     "Для каждого изменения выбери один наиболее точный шаблон из критериев соответствующего вопроса или none. Один шаблон может объяснять несколько правок. Не добавляй общее замечание, если ту же ошибку уже объясняет специальное.",
     "Выбирай none для служебных действий без штрафа по руководству и правок, для которых нет подходящего шаблона. Не переоценивай правильность L2.",

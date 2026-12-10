@@ -1,8 +1,9 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CATEGORIES, createCategoryRecord } from "./rules";
 import { isObject } from "../../shared/http";
+import { privateDataPath } from "../../shared/private-data";
 import type {
   CategoryName,
   ReviewTemplate,
@@ -29,7 +30,26 @@ export type TemplateRegistryDiskSnapshot = Array<
 
 const TEMPLATE_DIR = fileURLToPath(new URL("../../../templates/", import.meta.url));
 const templateDirectory = () => process.env.TEMPLATE_REGISTRY_DIR || TEMPLATE_DIR;
-const DEFAULT_TEMPLATE_DIR = fileURLToPath(new URL("./default-templates/", import.meta.url));
+const DEFAULT_TEMPLATE_DIR = "src/apps/review/default-templates";
+
+const GENERIC_TEMPLATES = {
+  "word-accuracy.json": ["Word Accuracy", [
+    ["word_accuracy.generic_change", "Слова", "Сверь изменённые слова с произнесённым."]
+  ]],
+  "timestamp-accuracy.json": ["Timestamp Accuracy", [
+    ["timestamp_accuracy.nizkiy_precision", "Границы захватывают лишнее", "Проверь, не выходят ли границы за пределы речи."],
+    ["timestamp_accuracy.nizkiy_recall", "Речь обрезана", "Проверь, что границы охватывают произнесённое целиком."]
+  ]],
+  "punctuation-formatting.json": ["Punctuation & Formatting", [
+    ["punctuation_formatting.generic_change", "Оформление", "Проверь знаки препинания и оформление текста."]
+  ]],
+  "tags-emphasis.json": ["Tags & Emphasis", [
+    ["tags_emphasis.generic_change", "Разметка", "Проверь, где нужна разметка и какую часть текста она охватывает."]
+  ]],
+  "segmentation.json": ["Segmentation", [
+    ["segmentation.generic_change", "Разбиение", "Проверь разбиение записи на сегменты."]
+  ]]
+} as const;
 
 let cachedRegistry: LoadedTemplateRegistry | null = null;
 
@@ -172,8 +192,22 @@ function ensureTemplateDirectory(): void {
   if (existsSync(directory) && readdirSync(directory).some((name) => name.endsWith(".json"))) {
     return;
   }
+  const privateDirectory = privateDataPath(DEFAULT_TEMPLATE_DIR);
+  const privateFiles = existsSync(privateDirectory)
+    ? readdirSync(privateDirectory, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith(".json"))
+    : [];
+  const seed = privateFiles.length
+    ? privateFiles.map(({ name }) => [name, readFileSync(join(privateDirectory, name), "utf8")] as const)
+    : Object.entries(GENERIC_TEMPLATES).map(([name, [category, templates]]) => [name, JSON.stringify({
+      category,
+      version: 1,
+      defaultText: "Существенных замечаний нет.",
+      templates: templates.map(([id, title, description]) => ({ id, title, description, reportTexts: [description], priority: 1, enabled: true }))
+    }, null, 2) + "\n"] as const);
+  buildTemplateRegistry(seed.map(([name, raw]) => parseRegistryFile(name, raw)));
   mkdirSync(directory, { recursive: true });
-  cpSync(DEFAULT_TEMPLATE_DIR, directory, { recursive: true });
+  for (const [name, raw] of seed) writeFileSync(join(directory, name), raw, { flag: "wx" });
 }
 
 export function readTemplateRegistryFiles(): TemplateRegistryDiskSnapshot {

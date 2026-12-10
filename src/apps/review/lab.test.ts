@@ -20,6 +20,7 @@ const previous = { ...config };
 const previousPath = process.env.PROMPT_SETTINGS_PATH;
 const previousPins = process.env.LAB_PINS_PATH;
 const previousTemplates = process.env.TEMPLATE_REGISTRY_DIR;
+const previousPrivateData = process.env.REVIEW_PRIVATE_DATA_DIR;
 const original = { actionId: '11111111-1111-4111-8111-111111111111', actionLevel: 1, actionDecision: 'pending', recordings: [], lintErrors: [], capturedAt: '', annotations: [{ id: 'a', content: 'Привет мир', type: 'transcription', reviewActionId: '', processedRecordingId: 'track', startTimeInSeconds: 0, endTimeInSeconds: 3, metadata: null }] };
 const current = { ...original, actionId: '22222222-2222-4222-8222-222222222222', actionLevel: 2, annotations: [{ ...original.annotations[0], id: 'b', content: 'Привет, мир.' }] };
 const entry = (id: string, eventType = 'review_generate') => ({ loggedAt: new Date().toISOString(), eventType, reviewActionId: id, original, current: { ...current, actionId: id } });
@@ -31,6 +32,10 @@ beforeEach(() => {
   config.analyticsLogPath = join(directory, 'history.log');
   config.templatesLabEnabled = true; config.templatesLabUsername = 'lab'; config.templatesLabPassword = 'test';
   writeFileSync(config.analyticsLogPath, JSON.stringify(entry(current.actionId)));
+});
+afterEach(() => {
+  if (previousPrivateData === undefined) delete process.env.REVIEW_PRIVATE_DATA_DIR;
+  else process.env.REVIEW_PRIVATE_DATA_DIR = previousPrivateData;
 });
 afterEach(() => { if (previousPins === undefined) delete process.env.LAB_PINS_PATH; else process.env.LAB_PINS_PATH = previousPins; Object.assign(config, previous); if (previousPath === undefined) delete process.env.PROMPT_SETTINGS_PATH; else process.env.PROMPT_SETTINGS_PATH = previousPath; if (previousTemplates === undefined) delete process.env.TEMPLATE_REGISTRY_DIR; else process.env.TEMPLATE_REGISTRY_DIR = previousTemplates; resetTemplateRegistryCache(); rmSync(directory, { recursive: true, force: true }); });
 it('finds the three latest distinct checked tasks beyond repeated session events', async () => {
@@ -150,19 +155,24 @@ it('reads history lines that pm2 prefixed with its `time: true` timestamp', asyn
   expect((await detail.json()).reviewActionId).toBe('first');
 });
 
-it('exposes the same grading policy and Russian source rules used in both prompts', async () => {
+it('exposes the same grading policy and source rules used in both prompts', async () => {
+  process.env.REVIEW_PRIVATE_DATA_DIR = directory;
+  const guideDirectory = join(directory, 'src/shared/guidelines');
+  mkdirSync(guideDirectory, { recursive: true });
+  const rule = { slug: 'fixture', title: 'Вымышленный пример', file: 'fixture.md', text: 'Помечай строки тестового диктора знаком +.' };
+  writeFileSync(join(guideDirectory, 'source.json'), JSON.stringify({ source: 'fixture', revision: 'revision-test', rules: [rule] }));
   const response = await createApp().handle(new Request('http://localhost/api/templates-lab/guidelines', { headers: { Authorization: `Basic ${btoa('lab:test')}` } }));
   expect(response.status).toBe(200);
   const guide = await response.json();
-  expect(guide.rules).toHaveLength(65);
+  expect(guide.rules).toEqual([rule]);
   expect(guide.grading.thresholds['Timestamp Accuracy']).toEqual({ repeated: 2, systemic: 3, basis: 'timing' });
   const categories = (await listTemplatesLabData()).categories;
   for (const kind of ['classifier', 'grader']) {
     const result = await replayLabTask({ historyId: '1', kind, systemPrompt: labPromptSettings().defaults[kind as 'classifier' | 'grader'], categories, previewOnly: true }) as { prompts: { systemPrompt: string; userPrompt: string } };
     expect(result.prompts.systemPrompt).toContain('Исправленная версия L2 — эталон');
     expect(result.prompts.userPrompt).toContain(guide.revision);
-    expect(result.prompts.userPrompt).toContain('Оценка за подобные случаи не снижается');
-    expect(result.prompts.userPrompt).toContain('числа-заикания.md');
+    expect(result.prompts.userPrompt).toContain(rule.text);
+    expect(result.prompts.userPrompt).toContain(rule.file);
     expect(result.prompts.systemPrompt).not.toContain('You are');
     expect(result.prompts.userPrompt).not.toContain('input_audio');
   }

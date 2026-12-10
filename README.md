@@ -115,7 +115,7 @@ The browser check also loads Review Helper's dev build from `../review-intercept
 
 ## Deploy
 
-Build Lab assets before starting `bun run start`. On the server, start `.env.runtime` from `.env.production.example`. Configure the reverse proxy with `deploy/Caddyfile` or `deploy/nginx.reviewgen.ovh.conf`; keep the backend on `127.0.0.1:3001` and allow `https://dashboard.babel.audio` in CORS.
+The server can start without the Lab build. To use the Lab, build its UI with `npm run build:lab:ui` or build both the UI and the archive player with `npm run build:lab` after installing the local-only recreation files in the shared platform package. CI skips the Lab build when those files are absent and deploy keeps the existing server `dist/`. On the server, start `.env.runtime` from `.env.production.example`. Configure the reverse proxy with `deploy/Caddyfile` or `deploy/nginx.reviewgen.ovh.conf`; keep the backend on `127.0.0.1:3001` and allow `https://dashboard.babel.audio` in CORS.
 
 For `.github/workflows/deploy.yml`, set repository variable `BABEL_EXTENSION_PLATFORM_REF` to the published shared-platform commit SHA containing the required package exports. The workflow requires this pin rather than a floating branch. Set `BABEL_EXTENSION_PLATFORM_SSH_KEY` to a read-only deploy key for the private shared-platform repository.
 
@@ -133,6 +133,20 @@ bun run pm2:restart
 
 PM2 captures stdout at `logs/pm2/review-backend.out.log` and stderr at `logs/pm2/review-backend.error.log`. `ANALYTICS_LOG_PATH` must point to the stdout file for history browsing. Review analytics, including original and reviewed transcript text, are always written to stdout; there is no toggle, so restrict access to the PM2 logs and protect admin/history credentials.
 
-Preserve ignored `templates/` and `data/` across deployments. Missing or empty template directories (no `*.json` files) are seeded from bundled defaults; existing production edits remain local. Preserve `docs/prompts/` and `docs/reference/`, including runtime CSV reference data.
+Preserve ignored `templates/`, `data/` and `dist/` across deployments. A missing or empty template directory is seeded from the private defaults if installed, otherwise from a generic catalog. An existing registry is not reseeded. To switch from generic defaults to private ones, point `TEMPLATE_REGISTRY_DIR` at a new empty directory and restart; do not overwrite existing edits.
 
-To refresh bundled rule sources: `node scripts/import-review-guidelines.mjs <babel-rules-directory>`. To apply targeted template corrections: `node scripts/refresh-review-templates.mjs <template-directory>`; backups go to `data/guideline-migration-backups`.
+### Local-only data
+
+`REVIEW_PRIVATE_DATA_DIR` defaults to `.review-private/` relative to the backend checkout. Review, grading, drafting and comma checking use generic instructions without the private files. Archive playback also needs the separately built Lab recreation assets. The offline review smoke eval and the template migration skip when their inputs are missing.
+
+Before replacing the old checkout, keep a private copy. From the clean checkout, after `bun install`, run `node scripts/migrate-review-private-data.mjs /path/to/old-checkout` to copy the files and extract the old prompt overrides and template corrections. Each copied file keeps its old relative path under `.review-private/`; the script refuses to overwrite an existing destination file.
+
+Before the first production deploy, upload the private data using the existing deploy SSH account. Have a server administrator create `/opt/review/private-data`, owned by that account and with mode `0700`. From the backend checkout:
+
+```sh
+rsync -a --chmod=D700,F600 .review-private/ "$SERVER_USER@$SERVER_HOST:/opt/review/private-data/"
+```
+
+The workflow checks the runtime files before replacing the checkout and sets `REVIEW_PRIVATE_DATA_DIR=/opt/review/private-data` in PM2's `.env.runtime`. The directory lives outside the checkout and deploy never replaces it. Restart after changing the data.
+
+To reimport rule sources with the migrated tool: `node .review-private/scripts/import-review-guidelines.mjs /path/to/rules-checkout`. To apply private corrections to an existing registry: `bun --no-env-file scripts/refresh-review-templates.mjs <template-directory>`; backups go to `data/guideline-migration-backups`.
