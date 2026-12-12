@@ -52,6 +52,11 @@ Guarded by:
 - `src/apps/grading/grading.test.ts` — `contract C-GRADE-1: offers only capped scores and returns every category with deterministic notes and evidence`
 - `src/apps/grading/grading.test.ts` — `contract C-GRADE-1: does not fabricate grades or repair incomplete decisions`
 
+## C-LOCAL-REVIEW-1 — A local template choice describes its own observed edit
+The offline reviewer binds L1/L2 evidence to its individual D1 question. For a provable plain internal comma insertion it cannot offer a missing end mark or a deleted redundant comma. Mixed lexical edits and edits inside markup retain their wider choices. A local preview may return no template or refer the decision to a human.
+Guarded by:
+- `src/apps/review/local-decisions.test.ts` — `contract C-LOCAL-REVIEW-1: an internal insertion and a terminal insertion on one lane cannot exchange template sets`
+
 ## C-AUTH-1 — Lab and review history are readable only with the Lab login
 Templates Lab pages and APIs, review history, prompt changes, pins and replays answer 401 without valid Lab Basic credentials, and responses never allow credentialed CORS, so a page on another origin cannot read them through the browser's cached credentials.
 Why: review history contains annotators' transcripts (README "uses HTTP Basic Auth"); df55429 stopped allowing credentialed CORS.

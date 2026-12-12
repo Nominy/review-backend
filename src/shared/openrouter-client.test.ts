@@ -13,6 +13,52 @@ afterEach(() => {
   }
 });
 
+const chat = { apiKey: "budget-test-key", model: "test/model", messages: [{ role: "user" as const, content: "hello" }], title: "test" };
+const answer = () => Response.json({ choices: [{ message: { content: "ok" } }] });
+const refused = (source: string, retryAfter?: string) => Response.json({
+  error: { code: 402, message: "private provider details", metadata: { limit_source: source } }
+}, { status: 402, headers: retryAfter === undefined ? undefined : { "Retry-After": retryAfter } });
+
+it("waits for the in-flight reservation window, then retries once without changing the request", async () => {
+  const calls: Array<{ time: number; body: unknown }> = [];
+  globalThis.fetch = (async (_url, init) => {
+    calls.push({ time: Date.now(), body: init?.body });
+    return calls.length === 1 ? refused("openrouter_in_flight_budget", "1") : answer();
+  }) as typeof fetch;
+  await expect(requestOpenRouterChat(chat)).resolves.toBe("ok");
+  expect(calls).toHaveLength(2);
+  expect(calls[1]!.time - calls[0]!.time).toBeGreaterThanOrEqual(1000);
+  expect(calls[1]!.body).toBe(calls[0]!.body);
+});
+
+it("never resubmits a hard credit rejection, an unqualified refusal, or a one-shot request", async () => {
+  for (const [source, header, maxAttempts] of [
+    ["openrouter_credits", "0", 3], ["openrouter_key_limit", "0", 3],
+    ["openrouter_in_flight_budget", undefined, 3], ["openrouter_in_flight_budget", "0", 1]
+  ] as const) {
+    let calls = 0;
+    globalThis.fetch = Object.assign(async () => { calls++; return refused(source, header); }, { preconnect: originalFetch.preconnect });
+    await expect(requestOpenRouterChat({ ...chat, maxAttempts })).rejects.toMatchObject({ status: 402, retryable: false });
+    expect(calls).toBe(1);
+  }
+});
+
+it("keeps queued calls on their own key and drops them at their deadline without sending another request", async () => {
+  let firstKeyCalls = 0;
+  globalThis.fetch = (async (_url, init) => {
+    if (new Headers(init?.headers).get("Authorization") === "Bearer isolated-key") return answer();
+    firstKeyCalls++;
+    return refused("openrouter_in_flight_budget", "5");
+  }) as typeof fetch;
+  const busy = { ...chat, apiKey: "busy-queue-test", maxAttempts: 1 };
+  await expect(requestOpenRouterChat(busy)).rejects.toThrow("temporarily busy");
+  process.env.OPENROUTER_CHAT_TIMEOUT_MS = "25";
+  const queued = requestOpenRouterChat(busy);
+  await expect(requestOpenRouterChat({ ...chat, apiKey: "isolated-key" })).resolves.toBe("ok");
+  await expect(queued).rejects.toThrow("timed out");
+  expect(firstKeyCalls).toBe(1);
+});
+
 describe("requestOpenRouterChat", () => {
   it("sends a requested flex service tier", async () => {
     let postedBody: any = null;

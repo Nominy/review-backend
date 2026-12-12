@@ -1,6 +1,6 @@
 import { config } from "../../config";
 import { isObject } from "../../shared/http";
-import { OpenRouterError, requestOpenRouterChat, type OpenRouterReasoningEffort } from "../../shared/openrouter-client";
+import { OpenRouterError, OpenRouterInFlightBudgetError, requestOpenRouterChat, type OpenRouterReasoningEffort } from "../../shared/openrouter-client";
 import { privatePrompts } from "../../shared/private-data";
 import { assertModelOptions } from "./request-parsing";
 
@@ -168,6 +168,7 @@ export async function punctuateWithModel(request: BrokerPunctuateTextRequest): P
       title: "Babel Helper Commas"
     });
   } catch (error) {
+    if (error instanceof OpenRouterInFlightBudgetError) throw new PunctuationUpstreamError(error.message);
     // Upstream messages can quote response bodies; only the status (0 = our timeout) is passed on.
     const status = error instanceof OpenRouterError ? error.status : null;
     throw new PunctuationUpstreamError(

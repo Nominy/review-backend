@@ -7,14 +7,7 @@ import { getTemplateRegistry } from "./template-registry";
 import { loadDefaultEnvFiles, loadEnvFile } from "../../shared/env";
 import { DEFAULT_REVIEW_DECISION_MODEL, resolveReviewDecisionModel } from "../../shared/openrouter-decisions";
 import { extractChanges } from "./change-extractor";
-import type { Annotation, NormalizedState } from "./types";
-
-type EvalSegment = {
-  id: string;
-  text: string;
-  startTimeInSeconds: number;
-  endTimeInSeconds: number;
-};
+import { smokeState, type EvalSegment } from "./smoke-state";
 
 type EvalCase = {
   id: string;
@@ -38,31 +31,6 @@ type EvalResult = {
 };
 
 const FIXTURE_PATH = "src/apps/review/smoke-eval-cases.json";
-
-function makeAnnotation(reviewActionId: string, segment: EvalSegment): Annotation {
-  return {
-    id: segment.id,
-    reviewActionId,
-    type: "transcription",
-    content: segment.text,
-    processedRecordingId: `${reviewActionId}-recording`,
-    startTimeInSeconds: segment.startTimeInSeconds,
-    endTimeInSeconds: segment.endTimeInSeconds,
-    metadata: null
-  };
-}
-
-function makeState(reviewActionId: string, segments: EvalSegment[]): NormalizedState {
-  return {
-    actionId: reviewActionId,
-    actionLevel: 1,
-    actionDecision: "pending",
-    annotations: segments.map((segment) => makeAnnotation(reviewActionId, segment)),
-    recordings: [],
-    lintErrors: [],
-    capturedAt: "2026-03-04T00:00:00.000Z"
-  };
-}
 
 function parseArgs(argv: string[]): {
   dryRun: boolean;
@@ -148,8 +116,8 @@ async function main(): Promise<void> {
   const results: EvalResult[] = [];
 
   for (const testCase of cases) {
-    const original = makeState(`${testCase.id}-original`, testCase.originalSegments);
-    const current = makeState(`${testCase.id}-current`, testCase.currentSegments);
+    const original = smokeState(testCase.id, 1, testCase.originalSegments);
+    const current = smokeState(testCase.id, 2, testCase.currentSegments);
     const computed = computeReviewMetrics(original, current, testCase.id);
     const prompts = buildPrompts(computed.promptPacket, registry.promptCatalog);
     const promptChars = prompts.systemPrompt.length + prompts.userPrompt.length;

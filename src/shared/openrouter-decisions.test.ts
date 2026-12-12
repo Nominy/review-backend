@@ -45,6 +45,12 @@ test('contract C-PAID-1: provider HTTP failure and uncertain transport outcomes 
   expect(calls).toBe(1);
 });
 
+test('a rejected request reports OpenRouter\'s error message without the key or other upstream bodies', async () => {
+  globalThis.fetch = Object.assign(async () => Response.json({ error: { code: 422, message: `Bad criteria for test-key-private\n at change_7` } }, { status: 422 }), { preconnect: originalFetch.preconnect });
+  const error = await requestOpenRouterDecisions(input).catch((e: Error) => e);
+  expect((error as Error).message).toBe('OpenRouter decision request failed (HTTP 422): Bad criteria for [key] at change_7. No automatic paid retry was made.');
+});
+
 test('empty questionnaire makes no provider call and response cannot echo the request credential', async () => {
   let calls = 0;
   globalThis.fetch = Object.assign(async () => { calls++; return Response.json({ answers: { change_7: { type: 'choice', choice: 'none' } }, echoed: input.apiKey }); }, { preconnect: originalFetch.preconnect });

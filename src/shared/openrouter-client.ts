@@ -1,5 +1,6 @@
 import { isObject } from "./http";
 import { positiveIntegerEnv } from "./env";
+import { acquireOpenRouterSlot, OPENROUTER_BUSY_MESSAGE, readInFlightBudget } from "./openrouter-budget";
 
 export type OpenRouterCacheControl = {
   type: "ephemeral";
@@ -39,6 +40,12 @@ export class OpenRouterError extends Error {
 
   get retryable(): boolean {
     return this.status === 408 || this.status === 429 || (this.status >= 500 && this.status < 600);
+  }
+}
+
+export class OpenRouterInFlightBudgetError extends OpenRouterError {
+  constructor(readonly retryAfterMs: number | null) {
+    super(402, OPENROUTER_BUSY_MESSAGE);
   }
 }
 
@@ -153,12 +160,19 @@ async function requestOpenRouterChatCore(
   args: Parameters<typeof requestOpenRouterChat>[0],
   signal: AbortSignal
 ): Promise<string> {
+  let retriedBudgetRefusal = false;
   for (let attempt = 1; ; attempt += 1) {
     signal.throwIfAborted();
     try {
       return await performOpenRouterChatAttempt(args, signal);
     } catch (error) {
       signal.throwIfAborted();
+      if (error instanceof OpenRouterInFlightBudgetError) {
+        if (retriedBudgetRefusal || error.retryAfterMs === null || attempt >= (args.maxAttempts ?? TRANSIENT_TRANSPORT_ATTEMPTS)) throw error;
+        retriedBudgetRefusal = true;
+        // Admission observes Retry-After and takes the next slot without retrying a paid generation.
+        continue;
+      }
       if (attempt >= (args.maxAttempts ?? TRANSIENT_TRANSPORT_ATTEMPTS) || !isTransientTransportError(error)) {
         throw error;
       }
@@ -170,6 +184,20 @@ async function requestOpenRouterChatCore(
 async function performOpenRouterChatAttempt(
   args: Parameters<typeof requestOpenRouterChat>[0],
   signal: AbortSignal
+): Promise<string> {
+  const slot = await acquireOpenRouterSlot(args.apiKey, signal);
+  try {
+    signal.throwIfAborted();
+    return await sendOpenRouterChat(args, signal, slot.defer);
+  } finally {
+    slot.release();
+  }
+}
+
+async function sendOpenRouterChat(
+  args: Parameters<typeof requestOpenRouterChat>[0],
+  signal: AbortSignal,
+  defer: (retryAfterMs: number) => void
 ): Promise<string> {
   const response = await fetch(OPENROUTER_URL, {
     signal,
@@ -203,6 +231,11 @@ async function performOpenRouterChatAttempt(
   const text = await response.text();
   signal.throwIfAborted();
   if (!response.ok) {
+    const budget = readInFlightBudget(response.status, parseMaybeJson(text), response.headers);
+    if (budget) {
+      if (budget.retryAfterMs !== null) defer(budget.retryAfterMs);
+      throw new OpenRouterInFlightBudgetError(budget.retryAfterMs);
+    }
     throw new OpenRouterError(response.status, `OpenRouter HTTP ${response.status}: ${text.slice(0, 300)}`);
   }
 

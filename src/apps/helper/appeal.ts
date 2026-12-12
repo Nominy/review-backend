@@ -1,5 +1,5 @@
 import { isObject } from "../../shared/http";
-import { OpenRouterError, parseMaybeJson, requestOpenRouterChat } from "../../shared/openrouter-client";
+import { OpenRouterError, OpenRouterInFlightBudgetError, parseMaybeJson, requestOpenRouterChat } from "../../shared/openrouter-client";
 import { APPEAL_NOTE_MAX_CHARS, APPEAL_RESPONSE_FORMAT, APPEAL_SYSTEM_PROMPT, buildAppealUserPrompt } from "./prompt";
 
 export const HELPER_APPEAL_PATH = "/api/helper/appeal/suggest";
@@ -210,6 +210,7 @@ export async function suggestAppeal(request: AppealRequest, apiKey: string, mode
       title: "Babel Helper Appeal"
     });
   } catch (error) {
+    if (error instanceof OpenRouterInFlightBudgetError) throw new AppealUpstreamError(error.message);
     // Upstream messages can quote response bodies; only the status (0 = our timeout) is safe to log.
     throw new AppealUpstreamError(
       error instanceof OpenRouterError ? `OpenRouter failed with status ${error.status}` : "OpenRouter request failed or returned no content"
