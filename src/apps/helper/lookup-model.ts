@@ -1,5 +1,6 @@
 import { isObject } from "../../shared/http";
-import type { OpenRouterMessage } from "../../shared/openrouter-client";
+import { parseMaybeJson, type OpenRouterMessage } from "../../shared/openrouter-client";
+import { acquireOpenRouterSlot, OPENROUTER_IN_FLIGHT_BUDGET, readInFlightBudget } from "../../shared/openrouter-budget";
 import { privatePrompts } from "../../shared/private-data";
 import type { RuleMatch } from "./lookup-rules";
 import { LookupSourceError, type LookupFetch, type LookupNames } from "./lookup-sources";
@@ -134,9 +135,16 @@ function streamChunk(line: string): Record<string, unknown> | null {
  * Exactly one request: any failure throws its short code (`http_<status>`, `network`, `upstream_error`) and is not retried.
  */
 export function openRouterAnswerStream(fetchImpl: LookupFetch): LookupModelStream {
-  return async function* ({ apiKey, model, messages, signal, onUsage }) {
+  return async function* (args) {
+    const slot = await acquireOpenRouterSlot(args.apiKey, args.signal);
+    try { yield* stream(args, slot.defer); }
+    finally { slot.release(); }
+  };
+
+  async function* stream({ apiKey, model, messages, signal, onUsage }: Parameters<LookupModelStream>[0], defer: (delay: number) => void) {
     let response: Response;
     try {
+      signal.throwIfAborted();
       response = await fetchImpl(OPENROUTER_URL, {
         signal,
         method: "POST",
@@ -156,6 +164,13 @@ export function openRouterAnswerStream(fetchImpl: LookupFetch): LookupModelStrea
       throw new LookupSourceError("network");
     }
     if (!response.ok || !response.body) {
+      if (response.status === 402) {
+        const budget = readInFlightBudget(402, parseMaybeJson(await response.text().catch(() => "")), response.headers);
+        if (budget) {
+          if (budget.retryAfterMs !== null) defer(budget.retryAfterMs);
+          throw new LookupSourceError(OPENROUTER_IN_FLIGHT_BUDGET);
+        }
+      }
       void response.body?.cancel().catch(() => {});
       throw new LookupSourceError(response.ok ? "bad_response" : `http_${response.status}`);
     }
@@ -185,5 +200,5 @@ export function openRouterAnswerStream(fetchImpl: LookupFetch): LookupModelStrea
       // Leaving early (client gone, deadline) closes the connection, which stops the generation upstream.
       void reader.cancel().catch(() => {});
     }
-  };
+  }
 }

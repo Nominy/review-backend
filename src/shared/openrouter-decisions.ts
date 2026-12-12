@@ -1,4 +1,5 @@
-import { OpenRouterError } from './openrouter-client';
+import { OpenRouterError, OpenRouterInFlightBudgetError, parseMaybeJson } from './openrouter-client';
+import { acquireOpenRouterSlot, readInFlightBudget } from './openrouter-budget';
 
 export const DEFAULT_REVIEW_DECISION_MODEL = 'cloudflare/clef-omni';
 export function resolveReviewDecisionModel(model?: string): string {
@@ -20,6 +21,13 @@ export interface DecisionResult {
   model: string;
 }
 
+/** OpenRouter's own `{ error: { message } }` text, so a 4xx says what was rejected; other bodies stay private. */
+function upstreamReason(body: unknown, key: string): string {
+  const error = body && typeof body === 'object' && 'error' in body ? body.error : undefined;
+  const message = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : '';
+  return message.split(key).join('[key]').replace(/\s+/g, ' ').trim().slice(0, 300).replace(/[.!\s]+$/, '');
+}
+
 /** A single paid decision request. Invalid/uncertain outcomes never trigger a repair call. */
 export async function requestOpenRouterDecisions(input: {
   apiKey: string;
@@ -32,19 +40,36 @@ export async function requestOpenRouterDecisions(input: {
   if (!key || /[\s\u0000-\u001f\u007f]/u.test(key)) throw new Error('A valid OpenRouter API key is required.');
   const questionIds = Object.keys(input.questions);
   if (!questionIds.length) return { choices: {}, rawContent: JSON.stringify({ answers: {} }), model: input.model };
-  let response: Response;
+  const signal = AbortSignal.timeout(180_000);
+  const slot = await acquireOpenRouterSlot(key, signal);
+  let payload: unknown;
   try {
-    response = await fetch('https://openrouter.ai/api/alpha/decisions', {
-      method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json',
-        Accept: 'application/json', 'X-Title': input.title },
-      body: JSON.stringify({ model: input.model, state: input.state, questions: input.questions, provider: { allow_fallbacks: false } }),
-      signal: AbortSignal.timeout(180_000), redirect: 'error'
-    });
-  } catch {
-    throw new OpenRouterError(502, 'OpenRouter decision request failed or timed out. No automatic paid retry was made.');
+    let response: Response;
+    try {
+      signal.throwIfAborted();
+      response = await fetch('https://openrouter.ai/api/alpha/decisions', {
+        method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json',
+          Accept: 'application/json', 'X-Title': input.title },
+        body: JSON.stringify({ model: input.model, state: input.state, questions: input.questions, provider: { allow_fallbacks: false } }),
+        signal, redirect: 'error'
+      });
+    } catch {
+      throw new OpenRouterError(502, 'OpenRouter decision request failed or timed out. No automatic paid retry was made.');
+    }
+    if (!response.ok) {
+      const body = parseMaybeJson((await response.text().catch(() => '')).slice(0, 8192));
+      const budget = readInFlightBudget(response.status, body, response.headers);
+      if (budget) {
+        if (budget.retryAfterMs !== null) slot.defer(budget.retryAfterMs);
+        throw new OpenRouterInFlightBudgetError(budget.retryAfterMs);
+      }
+      const reason = upstreamReason(body, key);
+      throw new OpenRouterError(response.status, `OpenRouter decision request failed (HTTP ${response.status})${reason ? `: ${reason}` : ''}. No automatic paid retry was made.`);
+    }
+    payload = await response.json();
+  } finally {
+    slot.release();
   }
-  if (!response.ok) throw new OpenRouterError(response.status, `OpenRouter decision request failed (HTTP ${response.status}). No automatic paid retry was made.`);
-  const payload: unknown = await response.json();
   const rawContent = JSON.stringify(payload);
   if (rawContent.includes(key)) throw new Error('OpenRouter returned unsafe decision metadata.');
   if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !('answers' in payload)) throw new Error('OpenRouter returned no typed decision answers.');

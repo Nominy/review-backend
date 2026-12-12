@@ -2,7 +2,6 @@ import { CATEGORIES } from "../review/rules";
 import type { PromptPacket } from "./types";
 import { guidelinesPrompt, REVIEW_DATA_BOUNDARY, reviewInterpretation } from "../../shared/guidelines";
 import { gradingPolicy } from "./policy";
-import type { DecisionQuestion } from "../../shared/openrouter-decisions";
 
 export const SCORE_RUBRIC = {
   1: "Нет существенных или есть единичные замечания.",
@@ -10,7 +9,7 @@ export const SCORE_RUBRIC = {
   3: "Систематические ошибки."
 } as const;
 
-export function buildGradeQuestions(packet: PromptPacket): Record<string, DecisionQuestion> {
+export function buildGradeQuestions(packet: PromptPacket) {
   return Object.fromEntries(CATEGORIES.map(category => [category, {
     type: 'choice' as const,
     instructions: `Выбери оценку категории ${category} по её доказательствам и политике оценивания. Верхняя граница не предписывает оценку. Учитывай только независимые первичные ошибки; без существенных подтверждённых ошибок выбери 1.`,
